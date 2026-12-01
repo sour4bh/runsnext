@@ -163,6 +163,10 @@ final class MacApplication: NSObject, NSApplicationDelegate, NSWindowDelegate, U
     }
     #endif
 
+    @objc private func checkForUpdates() {
+        Task { await MacAppUpdate.checkAndReport(store.updates) }
+    }
+
     @objc private func showSettings() {
         store.section = .settings
         openWorkspace()
@@ -176,6 +180,8 @@ final class MacApplication: NSObject, NSApplicationDelegate, NSWindowDelegate, U
         open.target = self
         let settings = applicationMenu.addItem(withTitle: "Settings…", action: #selector(showSettings), keyEquivalent: ",")
         settings.target = self
+        let updateCheck = applicationMenu.addItem(withTitle: "Check for Updates…", action: #selector(checkForUpdates), keyEquivalent: "")
+        updateCheck.target = self
         applicationMenu.addItem(.separator())
         applicationMenu.addItem(withTitle: "Hide runsnext", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
         applicationMenu.addItem(withTitle: "Quit runsnext", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")

@@ -167,16 +167,30 @@ struct MenuContentView: View {
 
     @ViewBuilder private var banners: some View {
         let needsReconnect = store.workspace?.connections.contains(where: \.needsReconnect) ?? false
-        if store.isSignedIn, store.workspaceError != nil || store.presentedError != nil || needsReconnect || store.actionMessage != nil {
+        let update = store.updates.bannerUpdate
+        let accountNotice = store.isSignedIn
+            && (store.workspaceError != nil || store.presentedError != nil || needsReconnect || store.actionMessage != nil)
+        if update != nil || accountNotice {
             VStack(spacing: 8) {
-                if let error = store.workspaceError {
+                if let update {
+                    NoticeBanner(message: UpdateCopy.available(update.version), tint: AppChrome.accent, icon: "arrow.down.circle.fill",
+                                 onDismiss: { store.updates.dismissBanner() }) {
+                        Button(update.installsFromTestFlight ? "Open TestFlight" : "Update") {
+                            MacAppUpdate.open(update)
+                            closePanel()
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                    }
+                }
+                if store.isSignedIn, let error = store.workspaceError {
                     NoticeBanner(message: error, tint: AppChrome.warning, icon: "exclamationmark.triangle.fill") {
                         Button("Retry") { store.refreshVisible(includeWindowContent: false) }
                             .buttonStyle(.bordered)
                             .controlSize(.small)
                     }
                 }
-                if needsReconnect {
+                if store.isSignedIn, needsReconnect {
                     NoticeBanner(message: "A connection needs attention. Reconnect it in Settings to resume updates.",
                                  tint: AppChrome.warning, icon: "exclamationmark.triangle.fill") {
                         Button("Open Settings", action: openSettings)
@@ -184,11 +198,11 @@ struct MenuContentView: View {
                             .controlSize(.small)
                     }
                 }
-                if let error = store.presentedError {
+                if store.isSignedIn, let error = store.presentedError {
                     NoticeBanner(message: error, tint: AppChrome.danger, icon: "exclamationmark.octagon.fill",
                                  onDismiss: { store.presentedError = nil }) { EmptyView() }
                 }
-                if let message = store.actionMessage {
+                if store.isSignedIn, let message = store.actionMessage {
                     NoticeBanner(message: message, tint: AppChrome.accent, icon: "info.circle.fill",
                                  onDismiss: { store.forgetAction() }) { EmptyView() }
                 }

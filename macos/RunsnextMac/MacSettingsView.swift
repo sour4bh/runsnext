@@ -70,6 +70,7 @@ struct MacSettingsView: View {
                 if loginStatus == .requiresApproval {
                     Button("Allow in Login Items") { SMAppService.openSystemSettingsLoginItems() }
                 }
+                MacAppUpdateRow(updates: store.updates)
             }
             Section("Account") {
                 Button("Sign Out") { Task { await notifications.signOut(store: store) } }

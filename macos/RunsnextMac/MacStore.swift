@@ -56,6 +56,7 @@ final class MacStore {
     let baseURL: URL?
     let environment: String
     let installation = InstallationState()
+    let updates: AppUpdates
 
     var section: WorkspaceSection? = .projects
     var presentedError: String?
@@ -130,7 +131,9 @@ final class MacStore {
         let baseURL = SafeLink.web(bundle.object(forInfoDictionaryKey: "BNAPIBaseURL") as? String)
         self.baseURL = baseURL
         environment = bundle.object(forInfoDictionaryKey: "BNPushEnvironment") as? String == "production" ? "production" : "sandbox"
-        self.api = api ?? APIClient(baseURL: baseURL)
+        let client = api ?? APIClient(baseURL: baseURL)
+        self.api = client
+        updates = AppUpdates(api: client, platform: .macOS, bundle: bundle, defaults: defaults)
         self.defaults = defaults
         menuBarIconStyle = MenuBarIconStyle.saved(in: defaults)
     }
@@ -154,6 +157,7 @@ final class MacStore {
             monitoringRead.invalidate()
         }
         guard openedWindow || openedPopover else { return }
+        Task { await updates.check() }
         if didRestore {
             if isSignedIn { accountDidLoad?() }
             refreshVisible(includeWindowContent: openedWindow)
@@ -167,9 +171,11 @@ final class MacStore {
         #if DEBUG
         if let scenario = Self.demoScenario {
             installDemoFixtures(scenario)
+            if ProcessInfo.processInfo.arguments.contains("--demo-update") { updates.showDemoUpdate("1.0.2", from: .testFlight) }
             return
         }
         #endif
+        Task { await updates.check() }
         isStarting = true
         restoreTask = Task { [weak self] in
             guard let self else { return }
