@@ -51,6 +51,19 @@ final class BuildRequestTests: XCTestCase {
         XCTAssertNoThrow(try ActionResponse(id: "request", status: "succeeded").requireSuccess())
     }
 
+    func testARejectionShowsTheProviderReasonWhenTheServerSendsOne() throws {
+        let decoded = try JSONDecoder().decode(ActionResponse.self, from: Data(#"{"id":"request","status":"failed","message":"CircleCI rejected this request: Branch not found"}"#.utf8))
+        XCTAssertThrowsError(try decoded.requireSuccess()) {
+            XCTAssertEqual(($0 as? APIError)?.code, "action_failed")
+            XCTAssertEqual(($0 as? APIError)?.message, "CircleCI rejected this request: Branch not found")
+        }
+        let older = try JSONDecoder().decode(ActionResponse.self, from: Data(#"{"id":"request","status":"failed"}"#.utf8))
+        XCTAssertNil(older.message)
+        XCTAssertThrowsError(try older.requireSuccess()) {
+            XCTAssertEqual(($0 as? APIError)?.message, "The provider rejected this request. Check the project permissions, branch, and environment before trying a new request.")
+        }
+    }
+
     func testPipelineRequestOmitsUnspecifiedEnvironmentAndTrimsBranchInput() {
         let request = PipelineRequest(projectID: "project", branch: " feature/native\n", environment: " \n")
         XCTAssertEqual(request.body as? [String: String], ["branch": "feature/native"])

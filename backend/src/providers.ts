@@ -54,6 +54,13 @@ const query = (params: Record<string, string | undefined | null>) => {
     Object.entries(params).forEach(([key, value]) => { if (value) result.set(key, value); });
     return `?${result}`;
 };
+// CircleCI explains a failed request as {"message": "..."}, Vercel as {"error": {"message": "..."}}.
+async function providerMessage(response: Response): Promise<string | undefined> {
+    let body: Json | undefined;
+    try { body = await response.json(); } catch { return undefined; }
+    const message = typeof body?.message === 'string' ? body.message : body?.error?.message;
+    return typeof message === 'string' && message.trim() ? message.trim() : undefined;
+}
 export class HTTPProviders implements ProviderClient {
     constructor(private fetcher: typeof fetch = fetch, private deadline?: number) {}
     private async request(provider: Provider, token: string, path: string, method = 'GET', body?: unknown): Promise<any> {
@@ -67,7 +74,7 @@ export class HTTPProviders implements ProviderClient {
         if (!response.ok) {
             const raw = response.headers.get('retry-after');
             const delay = raw ? (Number.isFinite(Number(raw)) ? Number(raw) : (Date.parse(raw) - Date.now()) / 1000) : 60;
-            throw new ProviderError(response.status, Math.max(1, Math.min(3600, delay || 60)));
+            throw new ProviderError(response.status, Math.max(1, Math.min(3600, delay || 60)), await providerMessage(response));
         }
         if (response.status === 204) return {};
         const content = await response.text();

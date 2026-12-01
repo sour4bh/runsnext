@@ -1,4 +1,5 @@
 export type Provider = 'circleci' | 'vercel';
+export const providerName = (provider: Provider) => provider === 'circleci' ? 'CircleCI' : 'Vercel';
 export type FollowMode = 'all' | 'mine';
 export type Status = 'queued' | 'running' | 'success' | 'failed' | 'approval' | 'canceled' | 'unknown';
 export const activeStatuses: readonly Status[] = ['running', 'queued', 'approval'];
@@ -43,6 +44,7 @@ export class ApiError extends Error {
     constructor(public status: number, public code: string, message: string, public retryAfter?: number) { super(message); }
 }
 export class ProviderError extends Error {
-    constructor(public status: number, public retryAfter = 60) { super(`Provider request failed (${status})`); }
+    /** detail: the provider's own explanation of the failure, when its response gave one. */
+    constructor(public status: number, public retryAfter = 60, public detail?: string) { super(`Provider request failed (${status})`); }
     get requiresReconnect() { return this.status === 401 || this.status === 403; }
 }

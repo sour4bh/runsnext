@@ -314,10 +314,13 @@ public struct SessionTokens: Codable {
 public struct ActionResponse: Decodable {
     public let id: String
     public let status: String
+    /// The provider's reason for rejecting the request, phrased by the server for the person who asked.
+    public let message: String?
 
-    public init(id: String, status: String) {
+    public init(id: String, status: String, message: String? = nil) {
         self.id = id
         self.status = status
+        self.message = message
     }
 }
 public struct OAuthResponse: Decodable { public let url: URL }

@@ -10,7 +10,7 @@ import { applyObservations } from './observations.js';
 import type { ProviderClient } from './providers/contracts.js';
 import type { Database, Query } from './storage.js';
 import { one } from './storage.js';
-import { ApiError, ProviderError, type Build, type Connection, type Project, type Provider, type ProviderBuild } from './types.js';
+import { ApiError, ProviderError, providerName, type Build, type Connection, type Project, type Provider, type ProviderBuild } from './types.js';
 import { bindBuild, hookProjectMatches, isCirclePing, parseHookEvent, validSignature, webhookSourceKey, type HookEvent, type HookKind } from './webhook-payload.js';
 
 const uuid = z.string().uuid();
@@ -43,7 +43,6 @@ function hookJSON(hook: Subscribed) {
         setupError: hook.registration_error };
 }
 
-const providerName = (provider: Provider) => provider === 'circleci' ? 'CircleCI' : 'Vercel';
 // The apps show this message beside the manual setup steps.
 export function setupRequired(message: string) { return new ApiError(409, 'webhook_setup_required', message); }
 

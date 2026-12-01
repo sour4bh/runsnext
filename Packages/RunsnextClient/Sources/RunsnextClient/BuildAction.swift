@@ -64,7 +64,8 @@ extension ActionResponse {
         case "uncertain":
             throw APIError(code: "action_uncertain", message: "The provider has not confirmed this request. Refresh build status before retrying. Retry uses the original request ID.", status: 202)
         case "failed":
-            throw APIError(code: "action_failed", message: "The provider rejected this request. Check the project permissions, branch, and environment before trying a new request.", status: 422)
+            let reason = message.flatMap { $0.isEmpty ? nil : $0 }
+            throw APIError(code: "action_failed", message: reason ?? "The provider rejected this request. Check the project permissions, branch, and environment before trying a new request.", status: 422)
         default: break
         }
     }

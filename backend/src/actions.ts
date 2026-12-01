@@ -5,10 +5,10 @@ import { one } from './storage.js';
 import { hash } from './crypto.js';
 import { Connections, providerProject, type OwnedBuild, type OwnedProject } from './connections.js';
 import type { ProviderAccess, ProviderClient, ProviderCommand } from './providers/contracts.js';
-import { ApiError, ProviderError, terminal, type Build, type Connection, type Preferences, type Project, type PushEnvironment, type WorkflowAction } from './types.js';
+import { ApiError, ProviderError, providerName, terminal, type Build, type Connection, type Preferences, type Project, type PushEnvironment, type WorkflowAction } from './types.js';
 
-export interface ActionResult { id: string; status: string }
-interface StoredAction extends ActionResult { request_hash: string }
+export interface ActionResult { id: string; status: string; message?: string }
+interface StoredAction { id: string; status: string; message: string | null; request_hash: string }
 interface WorkflowRequest { action: WorkflowAction; approvalRequestId?: string }
 interface PipelineRequest { branch: string; environment?: string }
 type ActionIntent =
@@ -52,8 +52,10 @@ export class Actions {
         } catch (error) {
             const certain = error instanceof ProviderError && error.status >= 400 && error.status < 500;
             const status = certain ? 'failed' : 'uncertain';
-            await this.db.query('UPDATE actions SET status=$2,error=$3 WHERE id=$1', [actionId, status, certain ? 'Provider rejected the action.' : 'Provider outcome is unknown; check the provider before trying again.']);
-            return { result: { id: actionId, status }, accepted: true };
+            const message = certain && error.detail ? `${providerName(connection.provider)} rejected this request: ${error.detail}` : undefined;
+            await this.db.query('UPDATE actions SET status=$2,error=$3,message=$4 WHERE id=$1', [actionId, status,
+                certain ? 'Provider rejected the action.' : 'Provider outcome is unknown; check the provider before trying again.', message ?? null]);
+            return { result: { id: actionId, status, ...(message ? { message } : {}) }, accepted: true };
         }
     }
 
@@ -77,14 +79,14 @@ export class Actions {
     }
 
     private find(accountId: string, key: string) {
-        return one<StoredAction>(this.db, `SELECT id,request_hash,
+        return one<StoredAction>(this.db, `SELECT id,request_hash,message,
             CASE WHEN status='pending' AND created_at<now()-interval '5 minutes' THEN 'uncertain' ELSE status END AS status
             FROM actions WHERE account_id=$1 AND idempotency_key=$2`, [accountId, key]);
     }
 
     private repeated(action: StoredAction, requestHash: string): ActionResult {
         if (action.request_hash !== requestHash) throw new ApiError(409, 'idempotency_conflict', 'This request key was already used for another action.');
-        return { id: action.id, status: action.status };
+        return { id: action.id, status: action.status, ...(action.message ? { message: action.message } : {}) };
     }
 
     async isAutoApproveArmed(accountId: string, buildId: string): Promise<boolean> {

@@ -212,9 +212,9 @@ export function createApp(deps: AppDependencies) {
         return c.json(action.result, action.accepted ? 202 : 200);
     });
     app.get('/v1/actions/:id', requireSession, async c => {
-        const action = await one<{ id: string; status: string }>(db, 'SELECT id,status FROM actions WHERE id=$1 AND account_id=$2', [UUID.parse(c.req.param('id')), c.get('accountId')]);
+        const action = await one<{ id: string; status: string; message: string | null }>(db, 'SELECT id,status,message FROM actions WHERE id=$1 AND account_id=$2', [UUID.parse(c.req.param('id')), c.get('accountId')]);
         if (!action) throw new ApiError(404, 'not_found', 'Action not found.');
-        return c.json(action);
+        return c.json({ id: action.id, status: action.status, ...(action.message ? { message: action.message } : {}) });
     });
     app.get('/v1/activity', requireSession, async c => c.json(await activityPage(db, c.get('accountId'), c.req.query('cursor'))));
     app.get('/v1/preferences', requireSession, async c => c.json((await one<{ preferences: unknown }>(db,

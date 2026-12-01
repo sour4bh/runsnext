@@ -442,6 +442,27 @@ describe('monitoring and push delivery', () => {
     });
 });
 describe('actions and widget scopes', () => {
+    it('returns the provider reason for a rejected action on the first answer, a repeat and a lookup', async () => {
+        const owner = await account(), { project } = await seed(owner.id);
+        const action = vi.fn(async () => { throw new ProviderError(400, 60, 'Unexpected argument(s): environment'); });
+        const app = createApp({ db, providers: { ...providers, action } });
+        const send = () => request(app, owner.accessToken, `/v1/projects/${project.id}/deploy`, 'POST', { branch: 'main', environment: 'production' }, { 'Idempotency-Key': 'rejected-key-1' });
+        const first = await send();
+        expect(first.status).toBe(202);
+        const rejected = await first.json();
+        expect(rejected).toEqual({ id: rejected.id, status: 'failed', message: 'CircleCI rejected this request: Unexpected argument(s): environment' });
+        expect(await (await send()).json()).toEqual(rejected);
+        expect(await (await request(app, owner.accessToken, `/v1/actions/${rejected.id}`)).json()).toEqual(rejected);
+        expect(action).toHaveBeenCalledTimes(1);
+    });
+    it('answers a rejection without a provider reason as before', async () => {
+        const owner = await account(), { project } = await seed(owner.id);
+        const app = createApp({ db, providers: { ...providers, action: vi.fn(async () => { throw new ProviderError(404); }) } });
+        const response = await request(app, owner.accessToken, `/v1/projects/${project.id}/deploy`, 'POST', { branch: 'main' }, { 'Idempotency-Key': 'rejected-key-2' });
+        const body = await response.json();
+        expect(body).toEqual({ id: body.id, status: 'failed' });
+        expect(await (await request(app, owner.accessToken, `/v1/actions/${body.id}`)).json()).toEqual(body);
+    });
     it('persists ambiguous actions and never repeats their provider side effect', async () => {
         const owner = await account(), { project } = await seed(owner.id);
         const action = vi.fn(async () => { throw new Error('Network disconnected after send'); });
@@ -543,6 +564,22 @@ describe('provider contracts', () => {
         expect(url).toBe('https://circleci.com/api/v2/project/gh/fntune/demo/pipeline');
         expect(JSON.parse(init.body)).toEqual({ branch: 'feature/test', parameters: { env: 'devnet' } });
         expect(init.headers['Circle-Token']).toBe('super-secret');
+    });
+    it.each([
+        ['circleci', { message: 'Branch not found' }],
+        ['vercel', { error: { code: 'forbidden', message: 'Not authorized' } }],
+    ] as const)('keeps the %s reason from a rejected request', async (provider, body) => {
+        const fetcher = vi.fn(async () => new Response(JSON.stringify(body), { status: 400 }));
+        const http = new HTTPProviders(fetcher as typeof fetch);
+        const failure = await http.validate(provider, 'token').catch((error: unknown) => error);
+        expect(failure).toBeInstanceOf(ProviderError);
+        expect((failure as ProviderError).status).toBe(400);
+        expect((failure as ProviderError).detail).toBe(provider === 'circleci' ? 'Branch not found' : 'Not authorized');
+    });
+    it('leaves the reason empty when the provider answers without one', async () => {
+        const http = new HTTPProviders(vi.fn(async () => new Response('<html>Bad gateway</html>', { status: 502 })) as typeof fetch);
+        const failure = await http.validate('circleci', 'token').catch((error: unknown) => error);
+        expect((failure as ProviderError).detail).toBeUndefined();
     });
 });
 
