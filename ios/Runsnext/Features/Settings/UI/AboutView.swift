@@ -8,9 +8,10 @@ struct AboutView: View {
             Section {
                 Label("runsnext", systemImage: "app")
                 LabeledContent("Version") {
-                    Text(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.1.0")
+                    Text(store.updates.installedVersion)
                         .foregroundStyle(Color.secondaryText)
                 }
+                AppUpdateStatusRow(updates: store.updates)
             }
             Section {
                 if let url = store.configuration.privacyURL { Link("Privacy policy", destination: url) }
@@ -22,5 +23,6 @@ struct AboutView: View {
             }
         }
         .navigationTitle("About").navigationBarTitleDisplayMode(.inline)
+        .task { await store.updates.check() }
     }
 }

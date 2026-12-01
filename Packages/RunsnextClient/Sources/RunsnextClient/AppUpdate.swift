@@ -152,6 +152,16 @@ public final class AppUpdates {
         defaults.set(update.version, forKey: Self.dismissedKey)
     }
 
+    #if DEBUG
+    /// Demo screenshots only: shows an update without asking the server.
+    public func showDemoUpdate(_ version: String, from distribution: AppDistribution, appStoreID: String = "6840628596") {
+        self.distribution = distribution
+        update = AppUpdatePolicy.destination(appStoreID: appStoreID, platform: platform, distribution: distribution)
+            .map { AppUpdate(version: version, destination: $0, distribution: distribution) }
+        lastChecked = now()
+    }
+    #endif
+
     /// Asks the server for the newest version. Without `force` it does nothing within `interval` of the last
     /// answer. A failed check keeps what the last one found.
     public func check(force: Bool = false) async {

@@ -36,6 +36,11 @@ struct DashboardView: View {
         let visible = isFiltering ? cards.filter { $0.matches(search: search, filter: filter) } : cards
         let approvals = presentation.attentionRuns.filter { $0.normalizedStatus.isPending }
         List {
+            if let update = store.updates.bannerUpdate {
+                Section {
+                    AppUpdateBanner(update: update) { store.updates.dismissBanner() }
+                }
+            }
             if store.connections.contains(where: \.needsReconnect) {
                 Section {
                     Button { store.selectedTab = 2 } label: {

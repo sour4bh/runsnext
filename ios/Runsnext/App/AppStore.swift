@@ -11,6 +11,7 @@ final class AppStore {
     let configuration: AppConfiguration
     let api: APIClient
     let liveActivities: LiveActivityManager
+    let updates: AppUpdates
     var isSignedIn = false
     var isStarting = true
     var repositories: [RepositorySummary] = []
@@ -63,6 +64,7 @@ final class AppStore {
         self.configuration = configuration
         let client = api ?? APIClient(baseURL: configuration.baseURL)
         self.api = client
+        updates = AppUpdates(api: client, platform: .iOS)
         liveActivities = LiveActivityManager(api: client, environment: configuration.pushEnvironment)
     }
 
@@ -101,6 +103,7 @@ final class AppStore {
         #if DEBUG
         if configuration.isDemo {
             installDemoFixtures()
+            if ProcessInfo.processInfo.arguments.contains("--demo-update") { updates.showDemoUpdate("1.0.2", from: .appStore) }
             return
         }
         #endif
@@ -130,6 +133,7 @@ final class AppStore {
             activation = nil
             return
         }
+        if !configuration.isDemo { Task { await updates.check() } }
         guard didStart, !isStarting, isSignedIn, !configuration.isDemo else { return }
         await activateAccount()
     }
