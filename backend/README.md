@@ -79,6 +79,10 @@ Current widgets display an account-scoped snapshot saved by the iPhone app. The 
 
 The local tests and type checks are complete; live Apple/Vercel/Neon/APNs integration and physical-device delivery require the owner's service registrations and credentials.
 
+### App versions
+
+`app-versions.json` holds the App Store ID and the newest App Store version of the iPhone and Mac apps. `GET /v1/app-versions` returns them without a session, and each app offers an update when its own version is older. Change a platform's version after Apple releases it, not when you submit it, in a pull request; merging deploys the change. The answer is cached for up to five minutes.
+
 ## Rate limits
 
 The API counts requests in fixed windows stored in the `rate_limits` table, because serverless instances share no memory. Sign-in, session refresh, logout, and the Vercel OAuth callback count per client address, read from `x-forwarded-for` (first entry) or `x-real-ip` as Vercel sets them. Every other `POST`, `PUT`, and `DELETE` route counts per authenticated account after the session check, before any provider or database work. Account deletion has its own, stricter bucket. Signed webhook ingress (`/v1/webhooks/{id}`) and the cron and queue entry points in `api/` are not user-rate-limited; they have their own credentials.

@@ -16,6 +16,7 @@ import { deliverPush, livePayload } from '../src/notifications.js';
 import { sealProviderCredential } from '../src/connections.js';
 import { migrations } from '../src/migrations.js';
 import { ProviderError, type Connection, type Project, type ProviderBuild } from '../src/types.js';
+import released from '../app-versions.json' with { type: 'json' };
 
 let pg: PGlite, db: Database;
 const providers: ProviderClient = {
@@ -667,5 +668,23 @@ describe('production branches', () => {
             expect(response.status, JSON.stringify(body)).toBe(400);
             expect((await response.json()).error.code).toBe('invalid_request');
         }
+    });
+});
+
+describe('app versions', () => {
+    // Replaces every string with its type, so a fixture with other version numbers still pins the shape.
+    const shape = (value: unknown) => JSON.stringify(value, (_key, item) => typeof item === 'string' ? 'string' : item);
+    it('tells a signed-out app the newest App Store version of each platform', async () => {
+        const response = await createApp({ db, providers }).request('/v1/app-versions');
+        expect(response.status).toBe(200);
+        expect(response.headers.get('cache-control')).toBe('public, max-age=300, s-maxage=300');
+        const body = await response.json();
+        expect(body).toEqual({ appStoreID: released.appStoreID, ios: { latestVersion: released.ios }, macos: { latestVersion: released.macos } });
+        const fixture = JSON.parse(await readFile(new URL('../../contracts/examples/app-versions.json', import.meta.url), 'utf8'));
+        expect(shape(body)).toBe(shape(fixture));
+    });
+    it('holds versions the apps can compare and a numeric App Store ID', () => {
+        expect(released.appStoreID).toMatch(/^\d+$/);
+        for (const version of [released.ios, released.macos]) expect(version).toMatch(/^\d+(\.\d+)*$/);
     });
 });

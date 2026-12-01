@@ -59,5 +59,6 @@ Provider polling, APNs, WidgetKit, and ActivityKit are subject to platform limit
 3. Add TestFlight review instructions, a contact, and a usable review path. External testers require Apple's beta review.
 4. Inspect polling lag, duplicate transitions, rejected provider actions, refresh failures, and APNs responses during the beta.
 5. Before public submission, publish support/privacy pages, complete App Store privacy disclosures from actual data handling, capture device screenshots, and verify account deletion again.
+6. After Apple releases a version, change its number in `backend/app-versions.json` so older copies offer the update. See [App versions](../backend/README.md#app-versions).
 
 Automatic approvals, billing, native log streaming, dedicated iPad layouts, and Mac-account synchronization are outside this beta.
