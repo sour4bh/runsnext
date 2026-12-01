@@ -576,6 +576,25 @@ describe('provider contracts', () => {
         expect((failure as ProviderError).status).toBe(400);
         expect((failure as ProviderError).detail).toBe(provider === 'circleci' ? 'Branch not found' : 'Not authorized');
     });
+    it('lists the five newest CircleCI pipelines that ran workflows and passes over pipelines that ran none', async () => {
+        const pipelines = Array.from({ length: 9 }, (_, index) => ({ id: `pipe-${index}`, number: 100 - index,
+            trigger: { actor: { login: 'octocat' } }, vcs: { branch: `branch-${index}`, revision: 'abc1234' } }));
+        const empty = new Set(['pipe-0', 'pipe-2', 'pipe-3']);
+        const fetcher = vi.fn(async (url: any) => {
+            const href = String(url);
+            if (href === 'https://circleci.com/api/v2/project/gh/fntune/demo/pipeline') return Response.json({ items: pipelines });
+            const pipeline = href.match(/\/api\/v2\/pipeline\/(pipe-\d+)\/workflow$/)?.[1];
+            if (pipeline) return Response.json({ items: empty.has(pipeline) ? [] : [{ id: `workflow-${pipeline}`, name: 'build', status: 'success', pipeline_id: pipeline }] });
+            return new Response('{}', { status: 404 });
+        });
+        const http = new HTTPProviders(fetcher as typeof fetch);
+        const project = { id: randomUUID(), name: 'demo', remoteId: 'github/fntune/demo', metadata: { slug: 'gh/fntune/demo' } };
+        const builds = await http.builds(project, { provider: 'circleci', token: 'token' });
+        expect(builds.map((build: ProviderBuild) => [build.remoteId, build.branch])).toEqual([
+            ['workflow-pipe-1', 'branch-1'], ['workflow-pipe-4', 'branch-4'], ['workflow-pipe-5', 'branch-5'],
+            ['workflow-pipe-6', 'branch-6'], ['workflow-pipe-7', 'branch-7']]);
+        expect(fetcher.mock.calls.map(([url]) => String(url)).filter(url => url.includes('pipe-8'))).toEqual([]);
+    });
     it('leaves the reason empty when the provider answers without one', async () => {
         const http = new HTTPProviders(vi.fn(async () => new Response('<html>Bad gateway</html>', { status: 502 })) as typeof fetch);
         const failure = await http.validate('circleci', 'token').catch((error: unknown) => error);

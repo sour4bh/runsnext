@@ -191,9 +191,14 @@ export class HTTPProviders implements ProviderClient {
         }
         const pipelines = await this.request('circleci', token, `/api/v2/project/${slug(project.metadata.slug ?? project.remoteId)}/pipeline`);
         const builds: ProviderBuild[] = [];
-        for (const pipeline of pipelines.items.slice(0, 5)) {
+        // A push that no workflow filter matches still creates a pipeline, with no workflows. On a busy repository those
+        // can fill the newest pipelines, so read through the first page for the five newest pipelines that ran something.
+        let listed = 0;
+        for (const pipeline of pipelines.items) {
             const workflows = await this.request('circleci', token, `/api/v2/pipeline/${component(pipeline.id)}/workflow`);
+            if (!workflows.items.length) continue;
             for (const workflow of workflows.items.slice(0, 4)) builds.push(await this.workflow(workflow.id, project, token, pipeline, workflow));
+            if (++listed === 5) break;
         }
         return builds;
     }
