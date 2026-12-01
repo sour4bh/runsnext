@@ -61,6 +61,11 @@ public actor APIClient {
         try await send(path)
     }
 
+    /// Needs no session, so a signed-out app can still offer an update.
+    public func appVersions() async throws -> AppVersionsResponse {
+        try await send("/v1/app-versions", authenticated: false)
+    }
+
     public func workspace(ifNoneMatch: String?) async throws -> WorkspaceRead {
         let (data, response) = try await request("/v1/workspace", ifNoneMatch: ifNoneMatch)
         if response.statusCode == 304 { return .unchanged }

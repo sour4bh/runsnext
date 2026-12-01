@@ -1,7 +1,7 @@
 import XCTest
 @testable import RunsnextClient
 
-private func contractFixture(_ name: String) throws -> Data {
+func contractFixture(_ name: String) throws -> Data {
     #if canImport(Runsnext)
     let bundle = Bundle(for: ContractTests.self)
     let url = try XCTUnwrap(bundle.url(forResource: name, withExtension: "json", subdirectory: "examples"))

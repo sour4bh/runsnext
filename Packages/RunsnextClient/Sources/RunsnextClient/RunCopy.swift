@@ -195,3 +195,14 @@ public enum PipelineCopy {
     public static let reviewHelp = "You’ll review the project and branch before confirming."
     public static let retryHelp = "Retrying reuses the original request ID to prevent a duplicate pipeline."
 }
+
+/// Words for a newer version of the app, the same on the iPhone and the Mac.
+public enum UpdateCopy {
+    public static func available(_ version: String) -> String { "runsnext \(version) is available." }
+    public static func installFrom(_ update: AppUpdate) -> String {
+        update.installsFromTestFlight ? "Install it from TestFlight." : "Install it from the App Store."
+    }
+    public static let upToDate = "Up to date"
+    public static let checkFailed = "Couldn’t check for updates. Check your connection and try again."
+    public static let fromXcode = "Built with Xcode, so updates come from Xcode."
+}

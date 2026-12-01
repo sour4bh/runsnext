@@ -324,6 +324,17 @@ public struct ActionResponse: Decodable {
     }
 }
 public struct OAuthResponse: Decodable { public let url: URL }
+
+/// `GET /v1/app-versions`: the newest App Store version of each app, which the apps compare with their own.
+public struct AppVersionsResponse: Decodable, Equatable, Sendable {
+    public struct Platform: Decodable, Equatable, Sendable {
+        public let latestVersion: String
+    }
+
+    public let appStoreID: String
+    public let ios: Platform
+    public let macos: Platform
+}
 public struct EmptyResponse: Decodable {}
 
 public struct APIError: LocalizedError, Equatable {
