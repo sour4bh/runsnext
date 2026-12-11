@@ -36,12 +36,13 @@ export async function sendAPNs(push: Push): Promise<PushResult> {
         };
         client.on('error', error => finish(error));
         client.setTimeout(15000, () => finish(new Error('APNs timeout')));
+        const isBackground = push.target_kind === 'device' && !push.payload.aps?.alert && push.payload.aps?.['content-available'] === 1;
         const request = client.request({ ':method': 'POST', ':path': `/3/device/${push.token}`, authorization,
             'apns-topic': push.target_kind === 'activity' ? `${bundle}.push-type.liveactivity` : bundle,
-            'apns-push-type': push.target_kind === 'activity' ? 'liveactivity' : 'alert',
-            'apns-priority': push.target_kind === 'activity' && push.payload.aps?.event !== 'end' ? '5' : '10',
+            'apns-push-type': isBackground ? 'background' : (push.target_kind === 'activity' ? 'liveactivity' : 'alert'),
+            'apns-priority': isBackground || (push.target_kind === 'activity' && push.payload.aps?.event !== 'end') ? '5' : '10',
             'apns-id': push.id,
-            'apns-collapse-id': push.target_kind === 'activity' ? push.target_id : push.id,
+            'apns-collapse-id': isBackground ? 'workspace-sync' : (push.target_kind === 'activity' ? push.target_id : push.id),
             'apns-expiration': String(Math.floor(Date.now() / 1000) + 3600),
         });
         let status = 500, body = '';

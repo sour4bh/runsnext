@@ -1,9 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import type { Database, Query } from './storage.js';
 import { one } from './storage.js';
-import { terminal, type Build, type Preferences, type Push, type PushEnvironment, type PushPayload, type PushSender, type Status } from './types.js';
+import { terminal, type Build, type DevicePlatform, type Preferences, type Push, type PushEnvironment, type PushPayload, type PushSender, type Status } from './types.js';
 
 type Registration = { id: string; token: string; environment: PushEnvironment };
+type DeviceRegistration = Registration & { platform: DevicePlatform };
 
 const alertPreferences: Partial<Record<Status, keyof Preferences>> = { success: 'success', failed: 'failure', approval: 'approval', running: 'started' };
 export function wantsAlert(status: Status, preferences: Preferences) {
@@ -20,8 +21,8 @@ export function livePayload(build: Build, timestamp: number) {
 }
 
 export async function notifyBuilds(tx: Query, changes: { build: Build; eventId: string | null }[], accountId: string,
-    preferences: Preferences | undefined, observedAt: Date): Promise<string[]> {
-    if (!changes.length) return [];
+    preferences: Preferences | undefined, observedAt: Date, syncWorkspace = false): Promise<string[]> {
+    if (!changes.length && !syncWorkspace) return [];
     const outgoing: { id: string; event_id: string | null; target_id: string; target_kind: Push['target_kind']; token: string;
         environment: PushEnvironment; payload: PushPayload }[] = [];
     function add(eventId: string | null, target: Registration, kind: Push['target_kind'], payload: PushPayload) {
@@ -30,13 +31,27 @@ export async function notifyBuilds(tx: Query, changes: { build: Build; eventId: 
     }
     const alerts = changes.filter(({ build, eventId }) => preferences && eventId &&
         (wantsAlert(build.status, preferences) || (build.provider === 'vercel' && build.status === 'queued' && preferences.started)));
-    if (alerts.length) {
-        const devices = await tx.query<Registration>('SELECT id,token,environment FROM devices WHERE account_id=$1', [accountId]);
+    if (alerts.length || syncWorkspace) {
+        const devices = await tx.query<DeviceRegistration>('SELECT id,token,environment,platform FROM devices WHERE account_id=$1', [accountId]);
+        const alertedDevices = new Set<string>();
         for (const { build, eventId } of alerts) for (const device of devices.rows) {
+            alertedDevices.add(device.id);
             add(eventId, device, 'device', {
-                aps: { alert: { title: `${build.projectName}: ${build.status}`, body: build.branch }, sound: 'default', 'thread-id': build.projectId },
+                aps: {
+                    alert: { title: `${build.projectName}: ${build.status}`, body: build.branch },
+                    sound: 'default',
+                    'thread-id': build.projectId,
+                    ...(device.platform === 'macos' ? { 'content-available': 1 } : {}),
+                },
                 buildId: build.id, url: `runsnext://build?id=${encodeURIComponent(build.id)}`,
             });
+        }
+        if (syncWorkspace) {
+            for (const device of devices.rows) {
+                if (device.platform === 'macos' && !alertedDevices.has(device.id)) {
+                    add(null, device, 'device', { aps: { 'content-available': 1 }, sync: true });
+                }
+            }
         }
     }
     const byId = new Map(changes.map(change => [change.build.id, change]));

@@ -96,4 +96,28 @@ describe('APNs signing environments', () => {
         await verifyRequest(0, 'PRODKEY001', production, 'production');
         await verifyRequest(1, 'PRODKEY001', rotated, 'production');
     });
+
+    it('uses background push-type, priority 5, and workspace-sync collapse id for silent pushes', async () => {
+        const silent: Push = {
+            ...push('production'),
+            payload: { aps: { 'content-available': 1 }, sync: true },
+        };
+        expect(await sendAPNs(silent)).toEqual({ status: 200, reason: undefined });
+        expect(transport.requests[0]!.headers).toMatchObject({
+            'apns-push-type': 'background',
+            'apns-priority': '5',
+            'apns-collapse-id': 'workspace-sync',
+        });
+
+        const macAlert: Push = {
+            ...push('production'),
+            payload: { aps: { alert: { title: 'api: failed', body: 'main' }, sound: 'default', 'content-available': 1 } },
+        };
+        expect(await sendAPNs(macAlert)).toEqual({ status: 200, reason: undefined });
+        expect(transport.requests[1]!.headers).toMatchObject({
+            'apns-push-type': 'alert',
+            'apns-priority': '10',
+            'apns-collapse-id': macAlert.id,
+        });
+    });
 });

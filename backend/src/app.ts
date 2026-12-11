@@ -246,7 +246,10 @@ export function createApp(deps: AppDependencies) {
         return c.json(saved!.preferences);
     });
     app.put('/v1/devices', requireSession, writeLimit, async c => {
-        const input = await json(c, registrationSchema.extend({ deviceId: z.string().min(1).max(128) }));
+        const input = await json(c, registrationSchema.extend({
+            deviceId: z.string().min(1).max(128),
+            platform: z.enum(['ios', 'macos']).optional(),
+        }));
         await registrations.device(c.get('accountId'), input.deviceId, input);
         return c.body(null, 204);
     });

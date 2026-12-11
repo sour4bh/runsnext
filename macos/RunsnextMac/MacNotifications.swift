@@ -21,8 +21,8 @@ final class MacNotifications {
     @ObservationIgnored private var endingSession = false
 
     var status: String {
-        if let registrationError { return registrationError }
-        if registering { return "Registering this Mac…" }
+        if permission == .allowed, let registrationError { return registrationError }
+        if permission == .allowed, registering { return "Registering this Mac…" }
         switch permission {
         case .unknown: return "Checking notification permission…"
         case .canRequest: return "Notifications are off on this Mac."
@@ -52,7 +52,9 @@ final class MacNotifications {
         case .notDetermined: permission = .canRequest
         @unknown default: permission = .unknown
         }
-        guard permission == .allowed, nextSession != nil, !registered, !registering, registrationError == nil else { return }
+        // Always register for remote notifications while signed in so silent workspace-sync
+        // pushes keep the menu bar icon current even if banner notifications are disabled.
+        guard nextSession != nil, !registered, !registering, registrationError == nil else { return }
         await retry(store: store)
     }
 
@@ -106,7 +108,7 @@ final class MacNotifications {
 
     private func sendCurrentToken(store: MacStore) async {
         guard !endingSession, registrationTask == nil,
-              store.isSignedIn, permission == .allowed, let session = sessionID else { return }
+              store.isSignedIn, let session = sessionID else { return }
         let task = Task { @MainActor in
             await self.writeCurrentToken(store: store, session: session)
         }
@@ -126,7 +128,7 @@ final class MacNotifications {
             }
             do {
                 let _: EmptyResponse = try await store.api.mutate("/v1/devices", method: "PUT",
-                    body: ["deviceId": store.installation.deviceID, "token": token, "environment": store.environment])
+                    body: ["deviceId": store.installation.deviceID, "token": token, "environment": store.environment, "platform": "macos"])
                 guard session == sessionID, await store.api.currentSession()?.id == session else { return }
                 registeredToken = token
                 registered = true

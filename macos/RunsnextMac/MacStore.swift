@@ -98,6 +98,8 @@ final class MacStore {
     @ObservationIgnored private var workspaceTask: Task<Void, Never>?
     @ObservationIgnored private var workspaceRequestID = UUID()
     @ObservationIgnored private var workspaceDirty = false
+    @ObservationIgnored private var backgroundSyncActive = false
+    @ObservationIgnored private var lastPushSignature: (id: String, at: Date)?
     @ObservationIgnored private var pendingDetailRefreshID: String?
     @ObservationIgnored private var pendingActionID: String?
     @ObservationIgnored var accountDidLoad: (() -> Void)?
@@ -126,6 +128,7 @@ final class MacStore {
     var loadingDetail: Bool { detailRead.isLoading }
     var loadingMonitoring: Bool { monitoringRead.isLoading }
     var canRead: Bool { isSignedIn && (windowVisible || popoverVisible) }
+    private var canReadWorkspace: Bool { canRead || (isSignedIn && backgroundSyncActive) }
 
     init(bundle: Bundle = .main, api: APIClient? = nil, defaults: UserDefaults = .standard) {
         let baseURL = SafeLink.web(bundle.object(forInfoDictionaryKey: "RunsnextAPIBaseURL") as? String)
@@ -145,7 +148,7 @@ final class MacStore {
         if isWorkspaceVisible != windowVisible { isWorkspaceVisible = windowVisible }
         self.popoverVisible = popoverVisible
         guard windowVisible || popoverVisible else {
-            cancelWorkspaceRead()
+            if !backgroundSyncActive { cancelWorkspaceRead() }
             activityRead.invalidate()
             detailRead.invalidate()
             monitoringRead.invalidate()
@@ -183,7 +186,11 @@ final class MacStore {
                 self.didRestore = true
                 self.isStarting = false
                 self.restoreTask = nil
-                self.refreshVisible(includeWindowContent: self.windowVisible)
+                if self.canRead {
+                    self.refreshVisible(includeWindowContent: self.windowVisible)
+                } else if self.isSignedIn {
+                    self.syncForMenuBar()
+                }
             }
             await self.api.setSessionInvalidationHandler { [weak self] id in
                 guard self?.accountSession?.id == id else { return }
@@ -269,12 +276,21 @@ final class MacStore {
         detailRead.invalidate()
     }
 
+    /// One conditional workspace check for the always-visible menu bar icon (on launch or wake).
+    func syncForMenuBar() {
+        requestWorkspaceUpdate(background: true)
+    }
+
     func receivedPush(for buildID: String? = nil) {
-        // The OS presents the notification. Fetch only if a visible surface can use the result.
+        // Deduplicate back-to-back didReceiveRemoteNotification + willPresent callbacks for the same alert.
+        if let buildID, let last = lastPushSignature, last.id == buildID, Date().timeIntervalSince(last.at) < 1 {
+            return
+        }
+        if let buildID { lastPushSignature = (buildID, Date()) }
         if windowVisible, let buildID, buildID == selectedBuildID {
             pendingDetailRefreshID = buildID
         }
-        requestWorkspaceUpdate(afterChange: true)
+        requestWorkspaceUpdate(afterChange: true, background: true)
         if windowVisible, section == .activity {
             activityRead.invalidate()
             Task { await loadActivity() }
@@ -288,8 +304,9 @@ final class MacStore {
         if selectedBuildID != nil { Task { await loadDetail() } }
     }
 
-    func requestWorkspaceUpdate(afterChange: Bool = false) {
-        guard canRead else { return }
+    func requestWorkspaceUpdate(afterChange: Bool = false, background: Bool = false) {
+        guard background ? isSignedIn : canRead else { return }
+        if background { backgroundSyncActive = true }
         if workspaceTask != nil {
             workspaceDirty = workspaceDirty || afterChange
             return
@@ -302,7 +319,8 @@ final class MacStore {
                 self.workspaceDirty = false
                 await self.loadWorkspace()
                 guard self.workspaceRequestID == generation, !Task.isCancelled else { return }
-            } while self.workspaceDirty && self.canRead
+            } while self.workspaceDirty && self.canReadWorkspace
+            self.backgroundSyncActive = false
             self.workspaceTask = nil
         }
     }
@@ -681,18 +699,19 @@ final class MacStore {
         workspaceTask?.cancel()
         workspaceTask = nil
         workspaceDirty = false
+        backgroundSyncActive = false
         pendingDetailRefreshID = nil
         workspaceRead.invalidate()
     }
 
     private func loadWorkspace() async {
-        guard canRead, let session = accountSession?.id else { return }
+        guard canReadWorkspace, let session = accountSession?.id else { return }
         let revision = etag
         do {
             let result = try await workspaceRead.load { [api] in
                 try await api.workspace(ifNoneMatch: revision)
             }
-            guard canRead, accountSession?.id == session else { return }
+            guard canReadWorkspace, accountSession?.id == session else { return }
             workspaceError = nil
             let previous = selectedBuildID.flatMap { id in currentBuild(id)?.updatedAt }
             switch result {
@@ -711,7 +730,7 @@ final class MacStore {
         } catch is CancellationError {
             return
         } catch {
-            if accountSession?.id == session { workspaceError = error.localizedDescription }
+            if accountSession?.id == session, canRead { workspaceError = error.localizedDescription }
         }
     }
 

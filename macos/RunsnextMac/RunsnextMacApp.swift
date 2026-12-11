@@ -23,6 +23,8 @@ final class MacApplication: NSObject, NSApplicationDelegate, NSWindowDelegate, U
     private var item: NSStatusItem?
     private var workspaceWindow: NSWindow?
     private var popoverOpen = false
+    private var wakeObserver: NSObjectProtocol?
+    private var wakeSyncTask: Task<Void, Never>?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         CrashReporting.start()
@@ -62,6 +64,13 @@ final class MacApplication: NSObject, NSApplicationDelegate, NSWindowDelegate, U
         }
         store.restoreSession()
         updateStatusItem(for: store.presentation)
+        wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.scheduleWakeSync()
+            }
+        }
         #if DEBUG
         if MacStore.demoScenario != nil, let appearance = MacStore.launchValue(after: "--appearance") {
             NSApp.appearance = NSAppearance(named: appearance == "light" ? .aqua : .darkAqua)
@@ -218,6 +227,16 @@ final class MacApplication: NSObject, NSApplicationDelegate, NSWindowDelegate, U
         store.updateVisibility(windowVisible: windowVisible, popoverVisible: popoverOpen)
     }
 
+    private func scheduleWakeSync() {
+        wakeSyncTask?.cancel()
+        wakeSyncTask = Task { @MainActor [weak self] in
+            // Wait briefly for network interfaces to re-associate after wake before checking ETag.
+            try? await Task.sleep(for: .seconds(2))
+            guard !Task.isCancelled else { return }
+            self?.store.syncForMenuBar()
+        }
+    }
+
     func application(_ application: NSApplication, didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data) {
         Task { await notifications.receivedToken(deviceToken, store: store) }
     }
@@ -226,11 +245,13 @@ final class MacApplication: NSObject, NSApplicationDelegate, NSWindowDelegate, U
         notifications.registrationFailed()
     }
 
+    func application(_ application: NSApplication, didReceiveRemoteNotification userInfo: [String: Any]) {
+        store.receivedPush(for: userInfo["buildId"] as? String)
+    }
+
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,
                                              willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
-        if let id = notification.request.content.userInfo["buildId"] as? String {
-            await store.receivedPush(for: id)
-        }
+        await store.receivedPush(for: notification.request.content.userInfo["buildId"] as? String)
         return [.banner, .list, .sound]
     }
 

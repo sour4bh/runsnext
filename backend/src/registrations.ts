@@ -2,9 +2,9 @@ import type { Database } from './storage.js';
 import { one } from './storage.js';
 import { hash, opaqueToken } from './crypto.js';
 import type { Connections } from './connections.js';
-import { ApiError, type PushEnvironment } from './types.js';
+import { ApiError, type DevicePlatform, type PushEnvironment } from './types.js';
 
-export interface Registration { token: string; environment: PushEnvironment }
+export interface Registration { token: string; environment: PushEnvironment; platform?: DevicePlatform }
 
 export class Registrations {
     constructor(private db: Database, private connections: Connections) {}
@@ -23,12 +23,13 @@ export class Registrations {
     }
 
     async device(accountId: string, deviceId: string, registration: Registration) {
+        const platform = registration.platform ?? 'ios';
         await this.db.transaction(async tx => {
             await tx.query('DELETE FROM devices WHERE token=$1 AND environment=$2 AND account_id<>$3', [registration.token, registration.environment, accountId]);
-            await tx.query(`INSERT INTO devices(id,account_id,token,environment) VALUES($1,$2,$3,$4)
-                ON CONFLICT(account_id,id) DO UPDATE SET token=EXCLUDED.token,environment=EXCLUDED.environment,updated_at=now()
-                WHERE (devices.token, devices.environment) IS DISTINCT FROM (EXCLUDED.token, EXCLUDED.environment)`,
-                [deviceId, accountId, registration.token, registration.environment]);
+            await tx.query(`INSERT INTO devices(id,account_id,token,environment,platform) VALUES($1,$2,$3,$4,$5)
+                ON CONFLICT(account_id,id) DO UPDATE SET token=EXCLUDED.token,environment=EXCLUDED.environment,platform=EXCLUDED.platform,updated_at=now()
+                WHERE (devices.token, devices.environment, devices.platform) IS DISTINCT FROM (EXCLUDED.token, EXCLUDED.environment, EXCLUDED.platform)`,
+                [deviceId, accountId, registration.token, registration.environment, platform]);
         });
     }
 

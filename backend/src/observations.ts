@@ -97,5 +97,6 @@ export async function applyObservations(tx: Query, project: Project, accountId: 
     for (const { data } of writes) {
         if (data.status === 'canceled' || data.jobs.some(job => job.status === 'success' && job.approvalRequestId)) await reconcileActions(tx, data);
     }
-    return { pushIds: await notifyBuilds(tx, notifications, accountId, account?.preferences, options.receivedAt), changed: writes.length > 0, observedBuilds };
+    const syncWorkspace = writes.length > 0 && Boolean(project.baseline_at);
+    return { pushIds: await notifyBuilds(tx, notifications, accountId, account?.preferences, options.receivedAt, syncWorkspace), changed: writes.length > 0, observedBuilds };
 }

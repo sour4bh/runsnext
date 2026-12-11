@@ -154,7 +154,7 @@ export async function executeArmedAutoApprovals(db: Database, connections: Conne
                 await tx.query('UPDATE projects SET next_poll_at=now() WHERE id=$1', [project.id]);
                 const account = await one<{ preferences: Preferences }>(tx, 'SELECT preferences FROM accounts WHERE id=$1', [accountId]);
                 if (!account?.preferences.approval) return [] as string[];
-                const devices = await tx.query<{ id: string; token: string; environment: PushEnvironment }>('SELECT id,token,environment FROM devices WHERE account_id=$1', [accountId]);
+                const devices = await tx.query<{ id: string; token: string; environment: PushEnvironment; platform: string }>('SELECT id,token,environment,platform FROM devices WHERE account_id=$1', [accountId]);
                 if (!devices.rows.length) return [] as string[];
                 const eventId = randomUUID();
                 const occurredAt = new Date().toISOString();
@@ -166,7 +166,12 @@ export async function executeArmedAutoApprovals(db: Database, connections: Conne
                     id: randomUUID(), event_id: eventId, target_id: device.id, target_kind: 'device',
                     token: device.token, environment: device.environment,
                     payload: {
-                        aps: { alert: { title: `${project.name}: auto-approved`, body: `${gate.name} on ${build.branch}` }, sound: 'default', 'thread-id': project.id },
+                        aps: {
+                            alert: { title: `${project.name}: auto-approved`, body: `${gate.name} on ${build.branch}` },
+                            sound: 'default',
+                            'thread-id': project.id,
+                            ...(device.platform === 'macos' ? { 'content-available': 1 } : {}),
+                        },
                         buildId: build.id, url: `runsnext://build?id=${encodeURIComponent(build.id)}`,
                     },
                 }));

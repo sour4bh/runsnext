@@ -335,6 +335,36 @@ describe('monitoring and push delivery', () => {
         expect((await db.query('SELECT id FROM events')).rows).toHaveLength(1);
         expect((await db.query('SELECT id FROM outbox')).rows).toHaveLength(0);
     });
+    it('sends collapsed silent sync pushes only to macOS devices on non-alert build changes and wakes Macs on alerts', async () => {
+        const owner = await account(), { project } = await seed(owner.id);
+        const app = createApp({ db, providers });
+        expect((await request(app, owner.accessToken, '/v1/devices', 'PUT', {
+            deviceId: 'iphone-1', token: 'a'.repeat(64), environment: 'production', platform: 'ios',
+        })).status).toBe(204);
+        expect((await request(app, owner.accessToken, '/v1/devices', 'PUT', {
+            deviceId: 'mac-1', token: 'b'.repeat(64), environment: 'production', platform: 'macos',
+        })).status).toBe(204);
+        // Seed initial baseline silently: no pushes for either device.
+        await observe(project.id, [build(project.id, 'success', 'wf-seed')]);
+        expect((await db.query('SELECT id FROM outbox')).rows).toHaveLength(0);
+
+        // New running build (started alerts default to false): only mac-1 gets a silent background sync push.
+        await observe(project.id, [build(project.id, 'running', 'wf-2')]);
+        const runningPushes = (await db.query<{ target_id: string; payload: { aps: Record<string, unknown>; sync?: boolean } }>(
+            'SELECT target_id, payload FROM outbox ORDER BY target_id')).rows;
+        expect(runningPushes).toEqual([
+            { target_id: 'mac-1', payload: { aps: { 'content-available': 1 }, sync: true } },
+        ]);
+
+        await db.query('DELETE FROM outbox');
+        // Failed build (failure alerts enabled): both devices get alert, mac-1 also includes content-available: 1 and no duplicate sync row.
+        await observe(project.id, [{ ...build(project.id, 'failed', 'wf-2'), finishedAt: new Date().toISOString() }]);
+        const failedPushes = (await db.query<{ target_id: string; payload: { aps: Record<string, unknown> } }>(
+            'SELECT target_id, payload FROM outbox ORDER BY target_id')).rows;
+        expect(failedPushes).toHaveLength(2);
+        expect(failedPushes.find(row => row.target_id === 'iphone-1')?.payload.aps['content-available']).toBeUndefined();
+        expect(failedPushes.find(row => row.target_id === 'mac-1')?.payload.aps['content-available']).toBe(1);
+    });
     it('persists provider backoff and marks revoked connections', async () => {
         const owner = await account(), { project, connection } = await seed(owner.id);
         const limited = { ...providers, builds: vi.fn(async () => { throw new ProviderError(429, 600); }) };

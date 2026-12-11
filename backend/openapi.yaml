@@ -1271,6 +1271,10 @@
                     "properties": {
                       "deviceId": {
                         "type": "string"
+                      },
+                      "platform": {
+                        "type": "string",
+                        "enum": ["ios", "macos"]
                       }
                     },
                     "required": [

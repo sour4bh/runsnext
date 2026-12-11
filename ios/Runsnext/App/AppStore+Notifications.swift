@@ -41,7 +41,7 @@ extension AppStore {
         if notificationRegistration != .registered { notificationRegistration = .registering }
         do {
             _ = try await deviceRegistration.load { [api, installation, configuration] in
-                let response: EmptyResponse = try await api.mutate("/v1/devices", method: "PUT", body: ["deviceId": installation.deviceID, "token": token, "environment": configuration.pushEnvironment])
+                let response: EmptyResponse = try await api.mutate("/v1/devices", method: "PUT", body: ["deviceId": installation.deviceID, "token": token, "environment": configuration.pushEnvironment, "platform": "ios"])
                 return response
             }
             guard isCurrentAccount(epoch) else { return }
