@@ -26,6 +26,8 @@ struct MacAction: Identifiable {
     let path: String
     let body: [String: Any]
     let destructive: Bool
+    /// The build this action targets, when it acts on a workflow run rather than a project pipeline.
+    let buildID: String?
     /// The approval job a confirmation names, when the action approves one.
     var jobName: String?
 
@@ -37,6 +39,7 @@ struct MacAction: Identifiable {
         path = "/v1/builds/\(APIClient.component(request.buildID))/actions"
         body = request.body
         destructive = request.action == .cancel
+        buildID = request.buildID
     }
 
     init(_ request: PipelineRequest, target: String) {
@@ -46,6 +49,7 @@ struct MacAction: Identifiable {
         path = "/v1/projects/\(APIClient.component(request.projectID))/deploy"
         body = request.body
         destructive = false
+        buildID = nil
     }
 }
 
@@ -82,6 +86,7 @@ final class MacStore {
     private(set) var pendingAction: MacAction?
     private(set) var actionMessage: String?
     private(set) var performingAction = false
+    private(set) var submittingBuildID: String?
     /// One result per watched project after "Switch all projects to webhooks", until the person closes it.
     private(set) var webhookSwitchResults: [WebhookSwitchResult]?
     private(set) var switchingAllToWebhooks = false
@@ -102,6 +107,8 @@ final class MacStore {
     @ObservationIgnored private var lastPushSignature: (id: String, at: Date)?
     @ObservationIgnored private var pendingDetailRefreshID: String?
     @ObservationIgnored private var pendingActionID: String?
+    @ObservationIgnored private var actionMessageClearTask: Task<Void, Never>?
+    @ObservationIgnored var actionMessageAutoDismissDelay: Duration = .seconds(3)
     @ObservationIgnored var accountDidLoad: (() -> Void)?
     @ObservationIgnored var presentationDidChange: ((WorkspacePresentation) -> Void)?
     @ObservationIgnored var menuBarIconStyleDidChange: (() -> Void)?
@@ -149,6 +156,7 @@ final class MacStore {
         self.popoverVisible = popoverVisible
         guard windowVisible || popoverVisible else {
             if !backgroundSyncActive { cancelWorkspaceRead() }
+            if pendingAction == nil && !performingAction { clearActionMessage() }
             activityRead.invalidate()
             detailRead.invalidate()
             monitoringRead.invalidate()
@@ -598,7 +606,25 @@ final class MacStore {
         guard !performingAction else { return }
         pendingAction = nil
         pendingActionID = nil
+        clearActionMessage()
+    }
+
+    private func clearActionMessage() {
+        actionMessageClearTask?.cancel()
+        actionMessageClearTask = nil
         actionMessage = nil
+    }
+
+    private func showTransientActionMessage(_ message: String) {
+        actionMessageClearTask?.cancel()
+        actionMessage = message
+        let delay = actionMessageAutoDismissDelay
+        actionMessageClearTask = Task { [weak self] in
+            try? await Task.sleep(for: delay)
+            guard !Task.isCancelled, let self, self.pendingAction == nil, self.actionMessage == message else { return }
+            self.actionMessage = nil
+            self.actionMessageClearTask = nil
+        }
     }
 
     func submitAction(_ confirmedAction: MacAction? = nil) async {
@@ -609,14 +635,18 @@ final class MacStore {
         #if DEBUG
         if demoDataScenario != nil {
             pendingAction = nil
-            actionMessage = "This is a preview. Nothing was sent."
+            showTransientActionMessage("This is a preview. Nothing was sent.")
             return
         }
         #endif
         guard let action = pendingAction, let session = accountSession?.id, !performingAction else { return }
         performingAction = true
-        actionMessage = nil
-        defer { performingAction = false }
+        submittingBuildID = action.buildID
+        clearActionMessage()
+        defer {
+            performingAction = false
+            submittingBuildID = nil
+        }
         do {
             let result: ActionResponse
             if let id = pendingActionID {
@@ -637,10 +667,11 @@ final class MacStore {
             }
             pendingAction = nil
             pendingActionID = nil
-            actionMessage = "\(action.title) accepted."
-            requestWorkspaceUpdate(afterChange: true)
+            await refreshAfterChange()
             detailRead.invalidate()
             await loadDetail()
+            guard accountSession?.id == session else { return }
+            showTransientActionMessage("\(action.title) accepted.")
         } catch {
             guard accountSession?.id == session else { return }
             actionMessage = error.localizedDescription
@@ -691,7 +722,8 @@ final class MacStore {
         closeBuild()
         pendingAction = nil
         pendingActionID = nil
-        actionMessage = nil
+        submittingBuildID = nil
+        clearActionMessage()
     }
 
     private func cancelWorkspaceRead() {

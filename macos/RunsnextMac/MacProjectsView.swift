@@ -114,7 +114,7 @@ struct MacProjectsView: View {
                     if !isFiltering && !store.deployHolds.isEmpty {
                         DeployHoldStrip(
                             holds: store.deployHolds,
-                            busyID: preparingApprovalID,
+                            busyID: preparingApprovalID ?? store.submittingBuildID,
                             onDeploy: { hold in prepareApproval(hold.build, kind: .deployHold(hold)) },
                             onReject: { hold in
                                 confirmAction(WorkspacePrompt(MenuPrompt(kind: .rejectHold(hold), action: cancelAction(hold.build))))
@@ -126,7 +126,7 @@ struct MacProjectsView: View {
                         PendingApprovalsSection(
                             approvals: approvals,
                             armedBuildIDs: store.armedBuildIDs,
-                            busyID: preparingApprovalID,
+                            busyID: preparingApprovalID ?? store.submittingBuildID,
                             onApprove: { build in prepareApproval(build, kind: .approve(build)) },
                             onReject: { build in
                                 confirmAction(WorkspacePrompt(MenuPrompt(kind: .reject(build), action: cancelAction(build))))

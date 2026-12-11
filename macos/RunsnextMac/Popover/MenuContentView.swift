@@ -271,7 +271,7 @@ struct MenuContentView: View {
                     if !holds.isEmpty {
                         DeployHoldStrip(
                             holds: holds,
-                            busyID: preparingApprovalID,
+                            busyID: preparingApprovalID ?? store.submittingBuildID,
                             onDeploy: { hold in prepareApproval(hold.build, kind: .deployHold(hold)) },
                             onReject: { hold in
                                 prompt = MenuPrompt(kind: .rejectHold(hold), action: cancelAction(hold.build))
@@ -284,7 +284,7 @@ struct MenuContentView: View {
                         PendingApprovalsSection(
                             approvals: gates,
                             armedBuildIDs: store.armedBuildIDs,
-                            busyID: preparingApprovalID,
+                            busyID: preparingApprovalID ?? store.submittingBuildID,
                             onApprove: { build in prepareApproval(build, kind: .approve(build)) },
                             onReject: { build in
                                 prompt = MenuPrompt(kind: .reject(build), action: cancelAction(build))

@@ -2,9 +2,15 @@ import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import type { Query } from './storage.js';
 import { one } from './storage.js';
-import { reconcileActions } from './actions.js';
 import { notifyBuilds } from './notifications.js';
 import { activeStatuses, terminal, type Build, type Preferences, type Project, type ProviderBuild, type StoredBuild } from './types.js';
+
+export async function reconcileActions(tx: Query, build: Build) {
+    // A retry or deployment has no reliable provider-side idempotency lookup.
+    await tx.query(`UPDATE actions SET status='succeeded',error=NULL WHERE build_id=$1 AND status IN ('pending','uncertain') AND
+        ((kind='cancel' AND $2='canceled') OR (kind='approve' AND request->>'approvalRequestId'=ANY($3::text[])))`,
+        [build.id, build.status, build.jobs.filter(job => job.status === 'success' && job.approvalRequestId).map(job => job.approvalRequestId)]);
+}
 
 type PreviousBuild = StoredBuild & { source_at: Date | null };
 export interface Observation { build: ProviderBuild; at: Date }

@@ -201,10 +201,11 @@ export function createApp(deps: AppDependencies) {
     app.get('/v1/repositories', requireSession, async c => c.json(await repositories(db, c.get('accountId'))));
     app.get('/v1/builds/:id', requireSession, async c => {
         const owned = await connections.ownedBuild(c.get('accountId'), c.req.param('id'));
-        const [{ remoteId: _remoteId, ...detail }, autoApproveArmed] = await Promise.all([
+        const [rawDetail, autoApproveArmed] = await Promise.all([
             connections.detail(owned),
             actions.isAutoApproveArmed(c.get('accountId'), owned.build.id),
         ]);
+        const { remoteId: _remoteId, ...detail } = await actions.reconcileDetail(c.get('accountId'), owned, rawDetail);
         return c.json({ ...detail, id: owned.build.id, autoApproveArmed, updatedAt: new Date().toISOString() });
     });
     app.post('/v1/builds/:id/auto-approve', requireSession, writeLimit, async c => {
@@ -219,6 +220,7 @@ export function createApp(deps: AppDependencies) {
     app.post('/v1/builds/:id/actions', requireSession, writeLimit, async c => {
         const input = await json(c, z.object({ action: z.enum(['approve', 'retry', 'cancel']), approvalRequestId: z.string().uuid().optional() }));
         const action = await actions.workflow(c.get('accountId'), c.req.param('id'), input, c.req.header('Idempotency-Key') ?? '');
+        if (action.pushIds.length && deps.enqueue) await publishPushIds(action.pushIds, deps.enqueue);
         return c.json(action.result, action.accepted ? 202 : 200);
     });
     app.post('/v1/projects/:id/deploy', requireSession, writeLimit, async c => {

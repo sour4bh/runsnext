@@ -634,6 +634,113 @@ describe('actions and widget scopes', () => {
             { id: project.id, remoteId: project.remote_id, name: project.name, metadata: project.metadata },
             { provider: 'circleci', token: 'provider-secret', scopeId: null });
     });
+    it('immediately transitions workspace, detail, and macOS silent sync after approve and cancel without waiting for a poll', async () => {
+        const owner = await account(), { project } = await seed(owner.id);
+        await db.query("INSERT INTO devices(id,account_id,token,environment,platform) VALUES('mac-1',$1,$2,'sandbox','macos'),('ios-1',$1,$3,'sandbox','ios')",
+            [owner.id, 'a'.repeat(64), 'b'.repeat(64)]);
+        const gate1 = randomUUID(), gate2 = randomUUID();
+        const heldBuild: ProviderBuild = {
+            ...build(project.id, 'approval'),
+            availableActions: ['approve', 'cancel'],
+            jobs: [
+                { id: gate1, name: 'approve-devnet', status: 'approval', approvalRequestId: gate1 },
+                { id: gate2, name: 'approve-prod', status: 'approval', approvalRequestId: gate2 },
+            ],
+        };
+        await observe(project.id, [heldBuild]);
+        await db.query("UPDATE projects SET monitoring_mode='webhook' WHERE id=$1", [project.id]);
+        const stored = await one<{ id: string }>(db, 'SELECT id FROM builds WHERE project_id=$1', [project.id]);
+        await db.query('DELETE FROM outbox WHERE account_id=$1', [owner.id]);
+
+        const enqueued: { kind: string; id: string }[] = [];
+        // Simulate CircleCI read-after-write lag: detail() still reports both gates as approval.
+        const detail = async () => heldBuild;
+        const app = createApp({ db, providers: { ...providers, detail }, enqueue: async (kind, id) => { enqueued.push({ kind, id }); } });
+
+        const beforeRes = await request(app, owner.accessToken, '/v1/workspace');
+        const etagBefore = beforeRes.headers.get('ETag')!;
+
+        // Approve gate 1: build remains approval while gate 2 is still open, and gate 1 flips to success.
+        const approve1 = await request(app, owner.accessToken, `/v1/builds/${stored!.id}/actions`, 'POST',
+            { action: 'approve', approvalRequestId: gate1 }, { 'Idempotency-Key': 'approve-gate-1' });
+        expect(approve1.status).toBe(202);
+        const after1 = await request(app, owner.accessToken, '/v1/workspace', 'GET', undefined, { 'If-None-Match': etagBefore });
+        expect(after1.status).toBe(200);
+        const after1Body = await after1.json();
+        expect(after1Body.repositories.items[0].builds[0].status).toBe('approval');
+        expect(after1Body.repositories.items[0].builds[0].jobs).toEqual([
+            { id: gate1, name: 'approve-devnet', status: 'success', approvalRequestId: gate1 },
+            { id: gate2, name: 'approve-prod', status: 'approval', approvalRequestId: gate2 },
+        ]);
+        const detailAfter1 = await (await request(app, owner.accessToken, `/v1/builds/${stored!.id}`)).json();
+        expect(detailAfter1.status).toBe('approval');
+        expect(detailAfter1.jobs[0].status).toBe('success');
+        expect(detailAfter1.jobs[1].status).toBe('approval');
+
+        // Approve gate 2 (simulate provider now showing gate 1 succeeded, gate 2 still lagging as approval).
+        heldBuild.jobs[0]!.status = 'success';
+        const etagMid = after1.headers.get('ETag')!;
+        const approve2 = await request(app, owner.accessToken, `/v1/builds/${stored!.id}/actions`, 'POST',
+            { action: 'approve', approvalRequestId: gate2 }, { 'Idempotency-Key': 'approve-gate-2' });
+        expect(approve2.status).toBe(202);
+        const after2 = await request(app, owner.accessToken, '/v1/workspace', 'GET', undefined, { 'If-None-Match': etagMid });
+        expect(after2.status).toBe(200);
+        const after2Body = await after2.json();
+        expect(after2Body.repositories.items[0].builds[0].status).toBe('running');
+        expect(after2Body.repositories.items[0].builds[0].availableActions).toEqual(['cancel']);
+        expect(after2Body.repositories.items[0].builds[0].jobs.every((job: { status: string }) => job.status === 'success')).toBe(true);
+
+        // Even while CircleCI detail lags behind, GET /v1/builds/:id reconciles the approved gate.
+        const detailAfter2 = await (await request(app, owner.accessToken, `/v1/builds/${stored!.id}`)).json();
+        expect(detailAfter2.status).toBe('running');
+        expect(detailAfter2.availableActions).toEqual(['cancel']);
+
+        // Only macOS received silent background workspace-sync pushes (no alert banner spam).
+        const outbox = await db.query<{ target_id: string; payload: { aps: Record<string, unknown>; sync?: boolean } }>(
+            'SELECT target_id,payload FROM outbox WHERE account_id=$1 ORDER BY created_at', [owner.id]);
+        expect(outbox.rows.length).toBeGreaterThanOrEqual(2);
+        expect(outbox.rows.every(row => row.target_id === 'mac-1' && row.payload.sync === true && row.payload.aps['content-available'] === 1)).toBe(true);
+        expect(enqueued.some(item => item.kind === 'push')).toBe(true);
+
+        // Canceling immediately flips workspace and lagging detail to canceled.
+        const etagRunning = after2.headers.get('ETag')!;
+        const cancelRes = await request(app, owner.accessToken, `/v1/builds/${stored!.id}/actions`, 'POST',
+            { action: 'cancel' }, { 'Idempotency-Key': 'cancel-after-approve' });
+        expect(cancelRes.status).toBe(202);
+        const afterCancel = await request(app, owner.accessToken, '/v1/workspace', 'GET', undefined, { 'If-None-Match': etagRunning });
+        expect(afterCancel.status).toBe(200);
+        expect((await afterCancel.json()).repositories.items[0].builds[0].status).toBe('canceled');
+        const detailAfterCancel = await (await request(app, owner.accessToken, `/v1/builds/${stored!.id}`)).json();
+        expect(detailAfterCancel.status).toBe('canceled');
+        expect(detailAfterCancel.availableActions).toEqual(['retry']);
+    });
+    it('immediately transitions stored build to running when auto-approve succeeds even with approval alerts muted', async () => {
+        const owner = await account(), { project } = await seed(owner.id);
+        await db.query("UPDATE accounts SET preferences='{\"success\":true,\"failure\":true,\"approval\":false,\"started\":false}'::jsonb WHERE id=$1", [owner.id]);
+        await db.query("INSERT INTO devices(id,account_id,token,environment,platform) VALUES('mac-auto',$1,$2,'sandbox','macos')", [owner.id, 'c'.repeat(64)]);
+        const gateId = randomUUID();
+        const heldBuild = {
+            ...build(project.id, 'approval'),
+            availableActions: ['approve' as const, 'cancel' as const],
+            jobs: [{ id: gateId, name: 'approve-deploy', status: 'approval' as const, approvalRequestId: gateId }],
+        };
+        await observe(project.id, [heldBuild]);
+        const stored = await one<{ id: string }>(db, 'SELECT id FROM builds WHERE project_id=$1', [project.id]);
+        await db.query('DELETE FROM outbox WHERE account_id=$1', [owner.id]);
+
+        const enqueued: string[] = [];
+        const app = createApp({ db, providers, enqueue: async (_kind, id) => { enqueued.push(id); } });
+        const arm = await request(app, owner.accessToken, `/v1/builds/${stored!.id}/auto-approve`, 'POST');
+        expect(arm.status).toBe(200);
+
+        const ws = await (await request(app, owner.accessToken, '/v1/workspace')).json();
+        expect(ws.repositories.items[0].builds[0].status).toBe('running');
+        expect(ws.repositories.items[0].builds[0].jobs[0].status).toBe('success');
+        const outbox = await db.query<{ target_id: string; payload: { aps: Record<string, unknown>; sync?: boolean } }>(
+            'SELECT target_id,payload FROM outbox WHERE account_id=$1', [owner.id]);
+        expect(outbox.rows).toEqual([{ target_id: 'mac-auto', payload: { aps: { 'content-available': 1 }, sync: true } }]);
+        expect(enqueued).toHaveLength(1);
+    });
     it.each([401, 403])('keeps monitoring connected when CircleCI denies an approval with HTTP %i', async upstreamStatus => {
         const owner = await account(), { project, connection } = await seed(owner.id);
         await observe(project.id, [build(project.id, 'approval')]);

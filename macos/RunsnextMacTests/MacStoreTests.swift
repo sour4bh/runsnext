@@ -364,6 +364,64 @@ final class MacStoreTests: XCTestCase {
         XCTAssertEqual(store.presentedError, "Order failed")
     }
 
+    func testSubmittingApprovalRefreshesWorkspaceRemovesHoldAndAutoDismissesActionMessage() async throws {
+        var buildStatus = "approval"
+        func workspaceJSON() -> String {
+            """
+            {
+              "connections": [{ "id": "c1", "provider": "circleci", "label": "octocat", "needsReconnect": false }],
+              "projects": [{ "id": "p1", "connectionId": "c1", "provider": "circleci", "name": "api", "repository": "https://github.com/org/api", "isWatched": true, "monitoringMode": "webhook", "followMode": "all" }],
+              "preferences": { "success": true, "failure": true, "approval": true, "started": false },
+              "armedBuildIds": [],
+              "watchLimit": 10,
+              "repositories": { "items": [{ "id": "repo-1", "name": "api", "repository": "https://github.com/org/api", "builds": [
+                { "id": "b-hold", "projectId": "p1", "provider": "circleci", "projectName": "api", "branch": "feat/pay",
+                  "status": "\(buildStatus)", "workflowName": "devnet-manual-deploy", "updatedAt": "2026-10-16T08:02:00Z", "environment": "devnet" }
+              ] }], "updatedAt": "2026-10-16T08:03:00Z" }
+            }
+            """
+        }
+
+        MacMockURLProtocol.handler = { request in
+            let path = request.url?.path ?? ""
+            if path == "/v1/workspace" { return (200, Data(workspaceJSON().utf8)) }
+            if path == "/v1/builds/b-hold/actions", request.httpMethod == "POST" {
+                buildStatus = "running"
+                return (202, Data(#"{"id":"act-1","status":"succeeded"}"#.utf8))
+            }
+            return (404, Data(#"{"error":{"code":"not_found","message":"Not found"}}"#.utf8))
+        }
+        defer { MacMockURLProtocol.handler = nil }
+
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [MacMockURLProtocol.self]
+        let client = APIClient(baseURL: URL(string: "https://runsnext.example"), session: URLSession(configuration: config), vault: MacStubSession())
+        let store = MacStore(api: client)
+        store.actionMessageAutoDismissDelay = .milliseconds(50)
+
+        let loaded = expectation(description: "Hold loaded")
+        store.presentationDidChange = { presentation in
+            if !presentation.deployHolds.isEmpty { loaded.fulfill() }
+        }
+        store.updateVisibility(windowVisible: false, popoverVisible: true)
+        await fulfillment(of: [loaded], timeout: 3)
+        store.presentationDidChange = nil
+
+        XCTAssertEqual(store.deployHolds.map(\.id), ["b-hold"])
+
+        let action = MacAction(WorkflowActionRequest(buildID: "b-hold", action: .approve("gate-1")),
+                               target: "api · feat/pay · approve-devnet", titleOverride: "Deploy", jobName: "approve-devnet")
+        await store.submitAction(action)
+
+        XCTAssertTrue(store.deployHolds.isEmpty, "workspace refresh finishes before submitAction returns")
+        XCTAssertEqual(store.repoCards.first?.branches.first?.circleCIBuild?.status, "running")
+        XCTAssertEqual(store.actionMessage, "Deploy accepted.")
+        XCTAssertNil(store.submittingBuildID)
+
+        try await Task.sleep(for: .milliseconds(120))
+        XCTAssertNil(store.actionMessage, "transient acceptance banner auto-dismisses")
+    }
+
     private static func body(of request: URLRequest) throws -> Data {
         if let data = request.httpBody { return data }
         let stream = try XCTUnwrap(request.httpBodyStream)
