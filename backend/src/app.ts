@@ -199,13 +199,27 @@ export function createApp(deps: AppDependencies) {
         return c.json(project);
     });
     app.get('/v1/repositories', requireSession, async c => c.json(await repositories(db, c.get('accountId'))));
+    const scheduleActionPoll = async (projectId: string | undefined, actionId: string) => {
+        if (!projectId || !deps.enqueue) return;
+        await deps.enqueue('poll', projectId, `action-poll:${actionId}:5s`, 5);
+        await deps.enqueue('poll', projectId, `action-poll:${actionId}:20s`, 20);
+    };
     app.get('/v1/builds/:id', requireSession, async c => {
         const owned = await connections.ownedBuild(c.get('accountId'), c.req.param('id'));
         const [rawDetail, autoApproveArmed] = await Promise.all([
             connections.detail(owned),
             actions.isAutoApproveArmed(c.get('accountId'), owned.build.id),
         ]);
-        const { remoteId: _remoteId, ...detail } = await actions.reconcileDetail(c.get('accountId'), owned, rawDetail);
+        const sync = c.req.query('sync') === '1';
+        let reconciled = rawDetail;
+        if (sync) {
+            const synced = await actions.syncBuildDetail(c.get('accountId'), owned, rawDetail);
+            reconciled = synced.detail;
+            if (synced.pushIds.length && deps.enqueue) await publishPushIds(synced.pushIds, deps.enqueue);
+        } else {
+            reconciled = await actions.reconcileDetail(c.get('accountId'), owned, rawDetail);
+        }
+        const { remoteId: _remoteId, ...detail } = reconciled;
         return c.json({ ...detail, id: owned.build.id, autoApproveArmed, updatedAt: new Date().toISOString() });
     });
     app.post('/v1/builds/:id/auto-approve', requireSession, writeLimit, async c => {
@@ -221,17 +235,21 @@ export function createApp(deps: AppDependencies) {
         const input = await json(c, z.object({ action: z.enum(['approve', 'retry', 'cancel']), approvalRequestId: z.string().uuid().optional() }));
         const action = await actions.workflow(c.get('accountId'), c.req.param('id'), input, c.req.header('Idempotency-Key') ?? '');
         if (action.pushIds.length && deps.enqueue) await publishPushIds(action.pushIds, deps.enqueue);
+        await scheduleActionPoll(action.pollProjectId, action.result.id);
         return c.json(action.result, action.accepted ? 202 : 200);
     });
     app.post('/v1/projects/:id/deploy', requireSession, writeLimit, async c => {
         const input = await json(c, z.object({ branch: z.string().trim().min(1).max(250), environment: z.string().trim().max(100).optional() }));
         const action = await actions.pipeline(c.get('accountId'), c.req.param('id'), input, c.req.header('Idempotency-Key') ?? '');
+        if (action.pushIds.length && deps.enqueue) await publishPushIds(action.pushIds, deps.enqueue);
+        await scheduleActionPoll(action.pollProjectId, action.result.id);
         return c.json(action.result, action.accepted ? 202 : 200);
     });
-    app.get('/v1/actions/:id', requireSession, async c => {
-        const action = await one<{ id: string; status: string; message: string | null }>(db, 'SELECT id,status,message FROM actions WHERE id=$1 AND account_id=$2', [UUID.parse(c.req.param('id')), c.get('accountId')]);
-        if (!action) throw new ApiError(404, 'not_found', 'Action not found.');
-        return c.json({ id: action.id, status: action.status, ...(action.message ? { message: action.message } : {}) });
+    app.get('/v1/actions/:id', requireSession, async c => c.json(await actions.get(c.get('accountId'), c.req.param('id'))));
+    app.get('/v1/actions/:id/live', requireSession, async c => {
+        const { live, pushIds } = await actions.live(c.get('accountId'), c.req.param('id'));
+        if (pushIds.length && deps.enqueue) await publishPushIds(pushIds, deps.enqueue);
+        return c.json(live);
     });
     app.get('/v1/activity', requireSession, async c => c.json(await activityPage(db, c.get('accountId'), c.req.query('cursor'))));
     app.get('/v1/preferences', requireSession, async c => c.json((await one<{ preferences: unknown }>(db,

@@ -158,7 +158,7 @@ struct MacRunDetail: View {
         Button(title, role: workflow == .cancel ? .destructive : nil) {
             let request = WorkflowActionRequest(buildID: detail.summary.id, action: workflow)
             let target = [detail.summary.projectName, detail.summary.branch, job].compactMap { $0 }.joined(separator: " · ")
-            confirmAction(WorkspacePrompt(copy, action: MacAction(request, target: target, jobName: job)))
+            confirmAction(WorkspacePrompt(copy, action: MacAction(request, target: target, jobName: job, build: detail.summary)))
         }
         .disabled(store.loadingDetail || store.detailError != nil || store.performingAction || store.pendingAction != nil)
     }

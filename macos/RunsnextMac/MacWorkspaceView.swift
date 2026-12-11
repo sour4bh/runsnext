@@ -89,7 +89,7 @@ struct MacWorkspaceView: View {
                 let copy = ActionPromptCopy.runPipeline(project: selection.project, connection: connection,
                                                         branch: request.branch, environment: request.environment)
                 let target = [selection.project.name, request.branch].joined(separator: " · ")
-                deploymentToConfirm = WorkspacePrompt(copy, action: MacAction(request, target: target))
+                deploymentToConfirm = WorkspacePrompt(copy, action: MacAction(request, target: target, projectName: selection.project.name))
             }
         }
         .confirmationDialog(prompt?.copy.title ?? "", isPresented: actionBinding, titleVisibility: .visible, presenting: prompt) { prompt in

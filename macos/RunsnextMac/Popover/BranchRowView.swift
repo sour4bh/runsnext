@@ -13,6 +13,7 @@ struct MenuRowActions {
     let cancel: (BuildSummary) -> Void
     let deploy: (ProjectSummary, String) -> Void
     let toggleAutoApprove: (BuildSummary, Bool) -> Void
+    var watchLive: ((BuildSummary) -> Void)? = nil
     /// The workspace window shows a run's details where the menu opens it in its provider.
     var opensDetails = false
 }
@@ -505,6 +506,10 @@ struct BranchRowView: View {
         Divider()
         Button("Copy Branch Name") { copyToPasteboard(row.branch) }
         if let build {
+            if build.isActive, let watchLive = actions.watchLive {
+                Divider()
+                Button(RunCopy.watchLive) { watchLive(build) }
+            }
             if canRetry || canCancel || canAutoApprove || canRedeploy { Divider() }
             if canRetry { Button("Retry…") { actions.retry(build) } }
             if canAutoApprove {
@@ -526,6 +531,9 @@ struct BranchRowView: View {
         }
         Button("Copy branch name") { copyToPasteboard(row.branch) }
         if let build {
+            if build.isActive, let watchLive = actions.watchLive {
+                Button(RunCopy.watchLive) { watchLive(build) }
+            }
             if canRetry { Button("Retry") { actions.retry(build) } }
             if canAutoApprove {
                 Button(row.isAutoApproveArmed ? "Cancel auto-approve" : "Auto-approve") {

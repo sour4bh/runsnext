@@ -209,7 +209,7 @@ struct MacProjectsView: View {
             openURL: { NSWorkspace.shared.open($0) },
             showDetails: { store.openBuild($0) },
             retry: { build in
-                let action = MacAction(WorkflowActionRequest(buildID: build.id, action: .retry), target: target(build))
+                let action = MacAction(WorkflowActionRequest(buildID: build.id, action: .retry), target: target(build), build: build)
                 confirmAction(WorkspacePrompt(MenuPrompt(kind: .retry(build), action: action)))
             },
             cancel: { build in
@@ -226,7 +226,7 @@ struct MacProjectsView: View {
     private func target(_ build: BuildSummary) -> String { "\(build.projectName) · \(build.branch)" }
 
     private func cancelAction(_ build: BuildSummary) -> MacAction {
-        MacAction(WorkflowActionRequest(buildID: build.id, action: .cancel), target: target(build))
+        MacAction(WorkflowActionRequest(buildID: build.id, action: .cancel), target: target(build), build: build)
     }
 
     /// Approving needs the gate's request id, which only the run's details carry.

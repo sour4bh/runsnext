@@ -97,6 +97,29 @@ struct DashboardView: View {
                     }
                 }
             } else {
+                if !store.liveRuns.isEmpty {
+                    DashboardLiveSection(
+                        runs: store.liveRuns,
+                        armedBuildIDs: store.armedBuildIDs,
+                        productionBranches: store.preferences.effectiveProductionBranches,
+                        onToggleExpand: { store.toggleLiveRunExpanded($0) },
+                        onDismiss: { store.dismissLiveRun($0) },
+                        onApproveJob: { build, job in
+                            guard let approvalID = job.approvalRequestId else { return }
+                            prompt = DashboardPrompt(
+                                copy: .approve(build, gate: job.name),
+                                request: WorkflowActionRequest(buildID: build.id, action: .approve(approvalID))
+                            )
+                        },
+                        onToggleAutoApprove: { build, armed in
+                            Task {
+                                do { try await store.setAutoApprove(buildID: build.id, armed: armed) } catch { store.report(error) }
+                            }
+                        },
+                        onCancel: { promptCancel($0) },
+                        onRetry: { promptRetry($0) }
+                    )
+                }
                 if !isFiltering && !presentation.deployHolds.isEmpty {
                     holdsSection(presentation.deployHolds)
                 }
@@ -349,6 +372,9 @@ struct DashboardView: View {
         }
         Button("Copy Branch Name", systemImage: "doc.on.doc") { UIPasteboard.general.string = row.branch }
         if let build = row.circleCIBuild {
+            if build.isActive {
+                Button(RunCopy.watchLive, systemImage: "waveform.path") { store.watchLive(build) }
+            }
             if build.canArmAutoApprove || row.isAutoApproveArmed {
                 autoApproveButton(build, armed: row.isAutoApproveArmed)
             }

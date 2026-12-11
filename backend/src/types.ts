@@ -26,6 +26,7 @@ export interface Project {
     id: string; connection_id: string; remote_id: string; name: string; repository: string | null;
     metadata: Record<string, string>; watched: boolean; follow_mode?: FollowMode; sort_order?: number | null;
     baseline_at: Date | null; last_polled_at: Date | null; failure_count: number;
+    sync_until?: Date | null;
 }
 export interface StoredBuild { id: string; project_id: string; remote_id: string; status: Status; data: Build; observed_at: Date }
 export interface Preferences { success: boolean; failure: boolean; approval: boolean; started: boolean }

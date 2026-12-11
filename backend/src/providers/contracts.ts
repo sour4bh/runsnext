@@ -15,6 +15,7 @@ export interface ProviderClient {
     validate(provider: Provider, token: string, scope?: string | null): Promise<string>;
     projects(access: ProviderAccess): Promise<RemoteProject[]>;
     builds(project: ProviderProject, access: ProviderAccess): Promise<ProviderBuild[]>;
+    pipelineWorkflows?(pipelineId: string, project: ProviderProject, access: ProviderAccess): Promise<ProviderBuild[]>;
     detail(remoteId: string, project: ProviderProject, access: ProviderAccess): Promise<ProviderBuild>;
     webhookDetail?(remoteId: string, project: ProviderProject, access: ProviderAccess): Promise<ProviderBuild>;
     action(command: ProviderCommand, project: ProviderProject, access: ProviderAccess): Promise<unknown>;

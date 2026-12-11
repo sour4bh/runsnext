@@ -860,6 +860,164 @@ describe('actions and widget scopes', () => {
         expect(detail).toHaveBeenCalledTimes(1);
         expect(providers.action).toHaveBeenCalledTimes(1);
     });
+    it('resolves a deployed pipeline via /v1/actions/:id/live, schedules sync_until polls, and syncs live detail reads back to builds', async () => {
+        const owner = await account(), { project } = await seed(owner.id);
+        await observe(project.id, [build(project.id, 'success')]);
+        await db.query("UPDATE projects SET monitoring_mode='webhook' WHERE id=$1", [project.id]);
+        await db.query("INSERT INTO devices(id,account_id,token,environment,platform) VALUES('mac-live',$1,$2,'sandbox','macos')", [owner.id, 'd'.repeat(64)]);
+        await db.query('DELETE FROM outbox WHERE account_id=$1', [owner.id]);
+
+        const pipelineId = randomUUID();
+        const spawnedWorkflowId = randomUUID();
+        let spawnedWorkflows: ProviderBuild[] = [];
+        let liveDetail: ProviderBuild = {
+            ...build(project.id, 'running'),
+            remoteId: spawnedWorkflowId,
+            branch: 'feat/live-deploy',
+            buildNumber: 77,
+            environment: 'devnet',
+            jobs: [
+                { id: 'j1', name: 'build-image', status: 'running' },
+                { id: 'j2', name: 'deploy-devnet', status: 'queued' },
+            ],
+            availableActions: ['cancel'],
+        };
+        const enqueued: { kind: string; id: string; key: string; delay?: number }[] = [];
+        const liveProviders: ProviderClient = {
+            ...providers,
+            action: vi.fn(async () => ({ id: pipelineId, number: 77, state: 'created', created_at: new Date().toISOString() })),
+            pipelineWorkflows: vi.fn(async () => spawnedWorkflows),
+            detail: vi.fn(async () => liveDetail),
+            builds: vi.fn(async () => spawnedWorkflows),
+        };
+        const app = createApp({
+            db,
+            providers: liveProviders,
+            enqueue: async (kind, id, key, delay) => { enqueued.push({ kind, id, key, delay }); },
+        });
+
+        const beforeRes = await request(app, owner.accessToken, '/v1/workspace');
+        const beforeTag = beforeRes.headers.get('ETag')!;
+
+        const deployRes = await request(app, owner.accessToken, `/v1/projects/${project.id}/deploy`, 'POST',
+            { branch: 'feat/live-deploy', environment: 'devnet' }, { 'Idempotency-Key': 'deploy-live-1' });
+        expect(deployRes.status).toBe(202);
+        const deployBody = await deployRes.json();
+        expect(deployBody).toEqual({ id: deployBody.id, status: 'succeeded', pipelineId, pipelineNumber: 77 });
+        expect(enqueued.filter(item => item.kind === 'poll')).toEqual([
+            { kind: 'poll', id: project.id, key: `action-poll:${deployBody.id}:5s`, delay: 5 },
+            { kind: 'poll', id: project.id, key: `action-poll:${deployBody.id}:20s`, delay: 20 },
+        ]);
+
+        // Before CircleCI spawns workflows, /live reports starting with pipeline metadata.
+        const startingRes = await request(app, owner.accessToken, `/v1/actions/${deployBody.id}/live`);
+        expect(startingRes.status).toBe(200);
+        expect(await startingRes.json()).toEqual({
+            actionId: deployBody.id,
+            status: 'starting',
+            projectId: project.id,
+            projectName: project.name,
+            branch: 'feat/live-deploy',
+            environment: 'devnet',
+            pipelineNumber: 77,
+            build: null,
+        });
+
+        // Once CircleCI spawns the workflow, /live persists it and flips workspace ETag even in webhook mode.
+        spawnedWorkflows = [liveDetail];
+        const readyRes = await request(app, owner.accessToken, `/v1/actions/${deployBody.id}/live`);
+        expect(readyRes.status).toBe(200);
+        const readyBody = await readyRes.json();
+        expect(readyBody.status).toBe('ready');
+        expect(readyBody.build.branch).toBe('feat/live-deploy');
+        expect(readyBody.build.status).toBe('running');
+        expect(readyBody.build.environment).toBe('devnet');
+        const buildId: string = readyBody.build.id;
+
+        const afterResolve = await request(app, owner.accessToken, '/v1/workspace', 'GET', undefined, { 'If-None-Match': beforeTag });
+        expect(afterResolve.status).toBe(200);
+        const tagRunning = afterResolve.headers.get('ETag')!;
+
+        // Unchanged GET /v1/builds/:id?sync=1 does not rewrite builds or bump workspace ETag.
+        const unchangedSync = await request(app, owner.accessToken, `/v1/builds/${buildId}?sync=1`);
+        expect(unchangedSync.status).toBe(200);
+        expect((await request(app, owner.accessToken, '/v1/workspace', 'GET', undefined, { 'If-None-Match': tagRunning })).status).toBe(304);
+
+        // When CircleCI progresses jobs and finishes, ?sync=1 persists the transition and enqueues silent macOS sync.
+        await db.query('DELETE FROM outbox WHERE account_id=$1', [owner.id]);
+        liveDetail = {
+            ...liveDetail,
+            status: 'success',
+            finishedAt: new Date().toISOString(),
+            jobs: [
+                { id: 'j1', name: 'build-image', status: 'success' },
+                { id: 'j2', name: 'deploy-devnet', status: 'success' },
+            ],
+            availableActions: ['retry'],
+        };
+        const finishedSync = await request(app, owner.accessToken, `/v1/builds/${buildId}?sync=1`);
+        expect(finishedSync.status).toBe(200);
+        expect((await finishedSync.json()).status).toBe('success');
+        const afterFinish = await request(app, owner.accessToken, '/v1/workspace', 'GET', undefined, { 'If-None-Match': tagRunning });
+        expect(afterFinish.status).toBe(200);
+        const outbox = await db.query<{ target_id: string; payload: { aps: Record<string, unknown>; sync?: boolean } }>(
+            'SELECT target_id,payload FROM outbox WHERE account_id=$1', [owner.id]);
+        expect(outbox.rows).toEqual([{ target_id: 'mac-live', payload: { aps: { 'content-available': 1 }, sync: true } }]);
+
+        // Verify sync_until allows pollProject on a webhook-mode project even with RUNSNEXT_LEGACY_POLLING=0, and stops once expired.
+        const priorLegacy = process.env.RUNSNEXT_LEGACY_POLLING;
+        process.env.RUNSNEXT_LEGACY_POLLING = '0';
+        try {
+            const newRemoteId = randomUUID();
+            spawnedWorkflows = [{ ...liveDetail, remoteId: newRemoteId, status: 'running', finishedAt: undefined }];
+            await pollProject(db, liveProviders, project.id);
+            const polled = await one<{ id: string }>(db, 'SELECT id FROM builds WHERE project_id=$1 AND remote_id=$2', [project.id, newRemoteId]);
+            expect(polled).toBeTruthy();
+
+            await db.query("UPDATE projects SET sync_until=now()-interval '1 minute' WHERE id=$1", [project.id]);
+            const skippedRemoteId = randomUUID();
+            spawnedWorkflows = [{ ...liveDetail, remoteId: skippedRemoteId, status: 'running', finishedAt: undefined }];
+            await pollProject(db, liveProviders, project.id);
+            const skipped = await one<{ id: string }>(db, 'SELECT id FROM builds WHERE project_id=$1 AND remote_id=$2', [project.id, skippedRemoteId]);
+            expect(skipped).toBeUndefined();
+        } finally {
+            if (priorLegacy === undefined) delete process.env.RUNSNEXT_LEGACY_POLLING;
+            else process.env.RUNSNEXT_LEGACY_POLLING = priorLegacy;
+        }
+    });
+    it('resolves a retried workflow via /v1/actions/:id/live once CircleCI creates the rerun', async () => {
+        const owner = await account(), { project } = await seed(owner.id);
+        await observe(project.id, [{ ...build(project.id, 'failed'), availableActions: ['retry'] }]);
+        const original = await one<{ id: string }>(db, 'SELECT id FROM builds WHERE project_id=$1', [project.id]);
+        const rerunWorkflowId = randomUUID();
+        let rerunReady = false;
+        const liveProviders: ProviderClient = {
+            ...providers,
+            detail: vi.fn(async (remoteId: string): Promise<ProviderBuild> => {
+                if (remoteId === rerunWorkflowId) {
+                    if (!rerunReady) throw new ProviderError(404);
+                    return { ...build(project.id, 'running'), remoteId: rerunWorkflowId, availableActions: ['cancel'] };
+                }
+                return { ...build(project.id, 'failed'), availableActions: ['retry'] };
+            }),
+            action: vi.fn(async () => ({ workflow_id: rerunWorkflowId })),
+        };
+        const app = createApp({ db, providers: liveProviders });
+        const retryRes = await request(app, owner.accessToken, `/v1/builds/${original!.id}/actions`, 'POST',
+            { action: 'retry' }, { 'Idempotency-Key': 'retry-live-1' });
+        expect(retryRes.status).toBe(202);
+        const retryBody = await retryRes.json();
+
+        const beforeReady = await (await request(app, owner.accessToken, `/v1/actions/${retryBody.id}/live`)).json();
+        expect(beforeReady.status).toBe('starting');
+        expect(beforeReady.build).toBeNull();
+
+        rerunReady = true;
+        const afterReady = await (await request(app, owner.accessToken, `/v1/actions/${retryBody.id}/live`)).json();
+        expect(afterReady.status).toBe('ready');
+        expect(afterReady.build.status).toBe('running');
+        expect(afterReady.build.id).not.toBe(original!.id);
+    });
     it('requires a session on every private route regardless of its declaration position', async () => {
         const app = createApp({ db, providers }), id = randomUUID();
         const routes: [string, string][] = [
@@ -867,6 +1025,7 @@ describe('actions and widget scopes', () => {
             ['PUT', `/v1/connections/${id}`], ['DELETE', `/v1/connections/${id}`], ['POST', '/v1/connections/vercel/oauth'],
             ['GET', '/v1/projects'], ['PUT', `/v1/projects/${id}/watch`], ['GET', '/v1/repositories'], ['GET', `/v1/builds/${id}`],
             ['POST', `/v1/builds/${id}/actions`], ['POST', `/v1/projects/${id}/deploy`], ['GET', `/v1/actions/${id}`],
+            ['GET', `/v1/actions/${id}/live`],
             ['GET', '/v1/activity'], ['GET', '/v1/preferences'], ['PUT', '/v1/preferences'], ['PUT', '/v1/devices'],
             ['DELETE', '/v1/devices/phone'], ['PUT', '/v1/live-activities/one'], ['DELETE', '/v1/live-activities/one'],
         ];

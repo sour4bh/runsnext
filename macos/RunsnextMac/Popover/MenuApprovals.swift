@@ -492,7 +492,8 @@ struct DeployBranchOverlay: View {
         branchFocused = false
         isSubmitting = true
         let request = PipelineRequest(projectID: target.project.id, branch: trimmedBranch, environment: env.rawValue)
-        let action = MacAction(request, target: "\(target.project.name) · \(request.branch) · \(env.label)")
+        let action = MacAction(request, target: "\(target.project.name) · \(request.branch) · \(env.label)",
+                               projectName: target.project.name)
         Task {
             await store.submitAction(action)
             onDismiss()

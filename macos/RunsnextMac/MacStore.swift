@@ -28,10 +28,17 @@ struct MacAction: Identifiable {
     let destructive: Bool
     /// The build this action targets, when it acts on a workflow run rather than a project pipeline.
     let buildID: String?
+    /// Live tracking origin when the action should pin a live progress card.
+    let liveOrigin: LiveRunOrigin?
+    let projectID: String?
+    let projectName: String?
+    let branch: String?
+    let environment: String?
     /// The approval job a confirmation names, when the action approves one.
     var jobName: String?
 
-    init(_ request: WorkflowActionRequest, target: String, titleOverride: String? = nil, jobName: String? = nil) {
+    init(_ request: WorkflowActionRequest, target: String, titleOverride: String? = nil,
+         jobName: String? = nil, build: BuildSummary? = nil) {
         self.jobName = jobName
         id = request.id
         title = titleOverride ?? request.title
@@ -40,9 +47,18 @@ struct MacAction: Identifiable {
         body = request.body
         destructive = request.action == .cancel
         buildID = request.buildID
+        switch request.action {
+        case .approve: liveOrigin = .approval
+        case .retry: liveOrigin = .retry
+        case .cancel: liveOrigin = nil
+        }
+        projectID = build?.projectId
+        projectName = build?.projectName
+        branch = build?.branch
+        environment = build?.environment
     }
 
-    init(_ request: PipelineRequest, target: String) {
+    init(_ request: PipelineRequest, target: String, projectName: String? = nil) {
         id = request.id
         title = "Deploy"
         self.target = target
@@ -50,6 +66,11 @@ struct MacAction: Identifiable {
         body = request.body
         destructive = false
         buildID = nil
+        liveOrigin = .deploy
+        projectID = request.projectID
+        self.projectName = projectName ?? target.components(separatedBy: " · ").first ?? target
+        branch = request.branch
+        environment = request.environment.isEmpty ? nil : request.environment
     }
 }
 
@@ -87,6 +108,7 @@ final class MacStore {
     private(set) var actionMessage: String?
     private(set) var performingAction = false
     private(set) var submittingBuildID: String?
+    private(set) var liveRuns: [LiveRun] = []
     /// One result per watched project after "Switch all projects to webhooks", until the person closes it.
     private(set) var webhookSwitchResults: [WebhookSwitchResult]?
     private(set) var switchingAllToWebhooks = false
@@ -109,6 +131,8 @@ final class MacStore {
     @ObservationIgnored private var pendingActionID: String?
     @ObservationIgnored private var actionMessageClearTask: Task<Void, Never>?
     @ObservationIgnored var actionMessageAutoDismissDelay: Duration = .seconds(3)
+    @ObservationIgnored private var livePollTask: Task<Void, Never>?
+    @ObservationIgnored var livePollOverrideInterval: Duration?
     @ObservationIgnored var accountDidLoad: (() -> Void)?
     @ObservationIgnored var presentationDidChange: ((WorkspacePresentation) -> Void)?
     @ObservationIgnored var menuBarIconStyleDidChange: (() -> Void)?
@@ -156,6 +180,7 @@ final class MacStore {
         self.popoverVisible = popoverVisible
         guard windowVisible || popoverVisible else {
             if !backgroundSyncActive { cancelWorkspaceRead() }
+            cancelLivePolling()
             if pendingAction == nil && !performingAction { clearActionMessage() }
             activityRead.invalidate()
             detailRead.invalidate()
@@ -172,6 +197,9 @@ final class MacStore {
         if didRestore {
             if isSignedIn { accountDidLoad?() }
             refreshVisible(includeWindowContent: openedWindow)
+            if isSignedIn, liveRuns.contains(where: \.isActive) {
+                ensureLivePolling(immediate: true)
+            }
         } else {
             restoreSession()
         }
@@ -558,7 +586,7 @@ final class MacStore {
             }
             let request = WorkflowActionRequest(buildID: build.id, action: .approve(approvalID))
             let target = [build.projectName, build.branch, gate.name].joined(separator: " · ")
-            return MacAction(request, target: target, titleOverride: title, jobName: gate.name)
+            return MacAction(request, target: target, titleOverride: title, jobName: gate.name, build: build)
         } catch {
             report(error)
             return nil
@@ -627,6 +655,23 @@ final class MacStore {
         }
     }
 
+    func watchLive(_ build: BuildSummary) {
+        guard isSignedIn else { return }
+        let run = LiveRun.tracking(summary: build, origin: .watched)
+        LiveRun.upsert(run, into: &liveRuns)
+        if canRead { ensureLivePolling(immediate: true) }
+    }
+
+    func toggleLiveRunExpanded(_ id: String) {
+        guard let index = liveRuns.firstIndex(where: { $0.id == id }) else { return }
+        liveRuns[index].isExpanded.toggle()
+    }
+
+    func dismissLiveRun(_ id: String) {
+        liveRuns.removeAll { $0.id == id }
+        if !liveRuns.contains(where: \.isActive) { cancelLivePolling() }
+    }
+
     func submitAction(_ confirmedAction: MacAction? = nil) async {
         if let confirmedAction {
             guard pendingAction == nil, !performingAction else { return }
@@ -671,11 +716,148 @@ final class MacStore {
             detailRead.invalidate()
             await loadDetail()
             guard accountSession?.id == session else { return }
-            showTransientActionMessage("\(action.title) accepted.")
+            if let origin = action.liveOrigin {
+                pinLiveRun(for: action, response: result, origin: origin)
+            } else {
+                showTransientActionMessage("\(action.title) accepted.")
+            }
         } catch {
             guard accountSession?.id == session else { return }
             actionMessage = error.localizedDescription
         }
+    }
+
+    private func pinLiveRun(for action: MacAction, response: ActionResponse, origin: LiveRunOrigin) {
+        let resolvedBuildID = response.buildId ?? (origin == .approval ? action.buildID : nil)
+        if let resolvedBuildID, let summary = currentBuild(resolvedBuildID) {
+            let matchingDetail = selectedDetail?.summary.id == resolvedBuildID ? selectedDetail : nil
+            LiveRun.upsert(LiveRun.tracking(summary: summary, detail: matchingDetail, origin: origin), into: &liveRuns)
+            if canRead { ensureLivePolling(immediate: true) }
+            return
+        }
+        let projectID = action.projectID
+            ?? action.buildID.flatMap { currentBuild($0)?.projectId }
+            ?? ""
+        let projectName = action.projectName
+            ?? action.buildID.flatMap { currentBuild($0)?.projectName }
+            ?? action.target
+        let branch = action.branch
+            ?? action.buildID.flatMap { currentBuild($0)?.branch }
+            ?? ""
+        let environment = action.environment
+            ?? action.buildID.flatMap { currentBuild($0)?.environment }
+        let run = LiveRun.starting(
+            actionID: response.id,
+            projectID: projectID,
+            projectName: projectName,
+            branch: branch,
+            environment: environment,
+            pipelineNumber: response.pipelineNumber,
+            origin: origin
+        )
+        LiveRun.upsert(run, into: &liveRuns)
+        if canRead { ensureLivePolling(immediate: false) }
+    }
+
+    private func ensureLivePolling(immediate: Bool) {
+        guard canRead, liveRuns.contains(where: \.isActive) else {
+            cancelLivePolling()
+            return
+        }
+        if immediate {
+            cancelLivePolling()
+        } else if livePollTask != nil {
+            return
+        }
+        let session = accountSession?.id
+        livePollTask = Task { [weak self] in
+            guard let self else { return }
+            var pollNow = immediate
+            while !Task.isCancelled, self.canRead, self.accountSession?.id == session,
+                  self.liveRuns.contains(where: \.isActive) {
+                if !pollNow {
+                    let delay = self.livePollOverrideInterval
+                        ?? LiveRun.nextPollInterval(in: self.liveRuns).map { .seconds($0) }
+                        ?? .seconds(5)
+                    try? await Task.sleep(for: delay)
+                    guard !Task.isCancelled, self.canRead, self.accountSession?.id == session else { break }
+                }
+                pollNow = false
+                await self.pollLiveRunsOnce(session: session)
+            }
+            if self.accountSession?.id == session {
+                self.livePollTask = nil
+            }
+        }
+    }
+
+    private func cancelLivePolling() {
+        livePollTask?.cancel()
+        livePollTask = nil
+    }
+
+    private func pollLiveRunsOnce(session: UUID?) async {
+        let snapshot = liveRuns.filter(\.isActive)
+        guard !snapshot.isEmpty else { return }
+        var workspaceNeedsRefresh = false
+        for candidate in snapshot {
+            guard !Task.isCancelled, canRead, accountSession?.id == session else { return }
+            if candidate.needsActionResolution, let actionID = candidate.actionID {
+                do {
+                    let live = try await api.actionLive(actionID)
+                    guard !Task.isCancelled, accountSession?.id == session,
+                          let index = liveRuns.firstIndex(where: { $0.id == candidate.id }) else { continue }
+                    if liveRuns[index].apply(live: live) {
+                        workspaceNeedsRefresh = true
+                    }
+                    if let resolvedID = live.build?.summary.id {
+                        deduplicateLiveRuns(keepingID: candidate.id, buildID: resolvedID)
+                    }
+                } catch is CancellationError {
+                    return
+                } catch {
+                    if let index = liveRuns.firstIndex(where: { $0.id == candidate.id }) {
+                        liveRuns[index].syncError = error.localizedDescription
+                    }
+                }
+            } else if let buildID = candidate.buildID {
+                do {
+                    let detail = try await api.buildDetail(buildID, sync: true)
+                    guard !Task.isCancelled, accountSession?.id == session,
+                          let index = liveRuns.firstIndex(where: { $0.id == candidate.id }) else { continue }
+                    if liveRuns[index].apply(detail: detail) {
+                        workspaceNeedsRefresh = true
+                    }
+                    if selectedBuildID == buildID, windowVisible {
+                        selectedDetail = detail
+                    }
+                } catch is CancellationError {
+                    return
+                } catch {
+                    if let index = liveRuns.firstIndex(where: { $0.id == candidate.id }) {
+                        liveRuns[index].syncError = error.localizedDescription
+                    }
+                }
+            }
+        }
+        if workspaceNeedsRefresh, canRead, accountSession?.id == session {
+            requestWorkspaceUpdate(afterChange: true)
+        }
+    }
+
+    private func deduplicateLiveRuns(keepingID keepID: String, buildID: String) {
+        liveRuns.removeAll { $0.id != keepID && $0.buildID == buildID }
+    }
+
+    private func reconcileLiveRuns(with builds: [BuildSummary]) {
+        guard !liveRuns.isEmpty else { return }
+        let byID = Dictionary(uniqueKeysWithValues: builds.map { ($0.id, $0) })
+        for index in liveRuns.indices {
+            if let buildID = liveRuns[index].buildID, let summary = byID[buildID] {
+                liveRuns[index].reconcile(summary: summary)
+            }
+        }
+        if !liveRuns.contains(where: \.isActive) { cancelLivePolling() }
     }
 
     func report(_ error: Error) {
@@ -720,6 +902,8 @@ final class MacStore {
         monitoringRead.invalidate()
         webhookSwitchResults = nil
         closeBuild()
+        liveRuns = []
+        cancelLivePolling()
         pendingAction = nil
         pendingActionID = nil
         submittingBuildID = nil
@@ -784,6 +968,7 @@ final class MacStore {
         deployHolds = next.deployHolds
         attention = Array(next.attentionRuns.prefix(6))
         recent = Array(next.recentRuns.prefix(6))
+        reconcileLiveRuns(with: builds)
         presentationDidChange?(next)
     }
 }

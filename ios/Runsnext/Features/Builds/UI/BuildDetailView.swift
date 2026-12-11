@@ -65,6 +65,7 @@ struct BuildDetailView: View {
         .navigationTitle("Run details")
         .navigationBarTitleDisplayMode(.inline)
         .task(id: buildID) { await load(force: true) }
+        .task(id: livePollKey) { await pollWhileActive() }
         .onDisappear { reload.invalidate() }
         .onChange(of: store.buildSummary(buildID)) { _, _ in
             Task { if store.isSceneActive { await load(force: true) } }
@@ -85,6 +86,10 @@ struct BuildDetailView: View {
     }
 
     private var isVisible: Bool { scenePhase == .active }
+    private var livePollKey: String {
+        let active = detail?.summary.isActive == true && isVisible && !store.configuration.isDemo && store.isSignedIn
+        return "\(buildID)#\(active)"
+    }
 
     private func isArmed(_ detail: BuildDetail) -> Bool {
         detail.summary.autoApproveArmed == true || store.armedBuildIDs.contains(detail.summary.id)
@@ -303,20 +308,33 @@ struct BuildDetailView: View {
 
     // MARK: - Requests
 
-    private func load(force: Bool = false) async {
+    private func load(force: Bool = false, sync: Bool = false) async {
         if force { reload.invalidate() }
         do {
-            let result = try await reload.load { try await store.detail(buildID) }
+            let result = try await reload.load { try await store.detail(buildID, sync: sync) }
             guard !Task.isCancelled else { return }
             detail = result.0
             stale = result.1
             localError = nil
+            if sync {
+                store.reconcileLiveRuns(with: [result.0.summary])
+                await store.liveActivities.update(builds: [result.0.summary])
+            }
         } catch is CancellationError {
             return
         } catch {
             guard !Task.isCancelled else { return }
             stale = detail != nil
             localError = error.localizedDescription
+        }
+    }
+
+    private func pollWhileActive() async {
+        guard !store.configuration.isDemo, store.isSignedIn, isVisible, detail?.summary.isActive == true else { return }
+        while !Task.isCancelled, isVisible, store.isSignedIn, detail?.summary.isActive == true {
+            try? await Task.sleep(for: .seconds(5))
+            guard !Task.isCancelled, isVisible, store.isSignedIn else { return }
+            await load(force: true, sync: true)
         }
     }
 
@@ -327,7 +345,7 @@ struct BuildDetailView: View {
         do {
             _ = try await store.perform(action)
             failedAction = nil
-            await load()
+            await load(force: true, sync: true)
         } catch {
             localError = error.localizedDescription
             failedAction = action

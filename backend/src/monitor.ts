@@ -17,14 +17,15 @@ const clearLease = (tx: Query, projectId: string, leaseId: string) => tx.query(
 
 export async function pollProject(db: Database, providers: ProviderClient, projectId: string, accountId?: string): Promise<string[]> {
     const manual = accountId !== undefined;
-    if (!manual && !legacyPollingEnabled()) return [];
+    const legacy = legacyPollingEnabled();
     const leaseId = randomUUID();
     const connections = new Connections(db, providers);
     const project = await one<MonitoredProject>(db, `UPDATE projects SET lease_until=now()+$3*interval '1 second',lease_id=$2
         WHERE id=$1 AND watched AND (lease_until IS NULL OR lease_until<now())
-        AND ($4::uuid IS NOT NULL OR monitoring_mode='legacy') AND EXISTS(SELECT 1 FROM connections c
+        AND ($4::uuid IS NOT NULL OR ($5::boolean AND monitoring_mode='legacy') OR (sync_until IS NOT NULL AND sync_until>now()))
+        AND EXISTS(SELECT 1 FROM connections c
             WHERE c.id=projects.connection_id AND NOT c.needs_reconnect AND ($4::uuid IS NULL OR c.account_id=$4))
-        RETURNING *`, [projectId, leaseId, pollPolicy.leaseSeconds, accountId ?? null]);
+        RETURNING *`, [projectId, leaseId, pollPolicy.leaseSeconds, accountId ?? null, legacy]);
     if (!project) {
         if (manual) throw new ApiError(409, 'refresh_unavailable', 'This project is being refreshed or its connection needs attention.');
         return [];
@@ -50,12 +51,13 @@ export async function pollProject(db: Database, providers: ProviderClient, proje
             const credential = await one<Pick<Connection, 'credential' | 'needs_reconnect'>>(tx, 'SELECT credential,needs_reconnect FROM connections WHERE id=$1 FOR SHARE', [connection.id]);
             const current = await one<MonitoredProject>(tx, 'SELECT * FROM projects WHERE id=$1 FOR UPDATE', [project.id]);
             if (current?.lease_id !== leaseId) return { pushIds: [] as string[], observedBuilds: [] as Build[] };
-            if (!current.watched || (!manual && current.monitoring_mode !== 'legacy') || credential?.needs_reconnect || credential?.credential !== connection.credential) {
+            const actionSync = current.sync_until != null && new Date(current.sync_until).getTime() > Date.now();
+            if (!current.watched || (!manual && !(legacy && current.monitoring_mode === 'legacy') && !actionSync) || credential?.needs_reconnect || credential?.credential !== connection.credential) {
                 await clearLease(tx, project.id, leaseId);
                 return { pushIds: [] as string[], observedBuilds: [] as Build[] };
             }
             const { pushIds, observedBuilds } = await applyObservations(tx, current, connection.account_id, builds.map(build => ({ build, at: startedAt })),
-                { receivedAt: new Date(), notifyDevices: !manual || current.monitoring_mode === 'webhook', legacyHeartbeat: !manual, connectionLabel: connection.label });
+                { receivedAt: new Date(), notifyDevices: !manual || current.monitoring_mode === 'webhook', legacyHeartbeat: !manual && current.monitoring_mode === 'legacy', connectionLabel: connection.label });
             await tx.query(`UPDATE projects SET baseline_at=COALESCE(baseline_at,$2),last_polled_at=now(),
                 next_poll_at=date_trunc('minute',now())+interval '1 minute',failure_count=0,last_error=NULL,
                 lease_until=NULL,lease_id=NULL WHERE id=$1`, [project.id, startedAt]);

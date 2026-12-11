@@ -140,7 +140,7 @@ extension BuildSummary {
     }
 }
 
-public struct BuildDetail: Codable {
+public struct BuildDetail: Codable, Equatable {
     public let summary: BuildSummary
     public let jobs: [BuildJob]
     public let availableActions: [String]
@@ -314,16 +314,46 @@ public struct SessionTokens: Codable {
         self.refreshToken = refreshToken
     }
 }
-public struct ActionResponse: Decodable {
+public struct ActionResponse: Decodable, Equatable {
     public let id: String
     public let status: String
     /// The provider's reason for rejecting the request, phrased by the server for the person who asked.
     public let message: String?
+    public let buildId: String?
+    public let pipelineId: String?
+    public let pipelineNumber: Int?
 
-    public init(id: String, status: String, message: String? = nil) {
+    public init(id: String, status: String, message: String? = nil,
+                buildId: String? = nil, pipelineId: String? = nil, pipelineNumber: Int? = nil) {
         self.id = id
         self.status = status
         self.message = message
+        self.buildId = buildId
+        self.pipelineId = pipelineId
+        self.pipelineNumber = pipelineNumber
+    }
+}
+
+public struct ActionLiveResponse: Decodable, Equatable {
+    public let actionId: String
+    public let status: String
+    public let projectId: String
+    public let projectName: String
+    public let branch: String
+    public let environment: String?
+    public let pipelineNumber: Int?
+    public let build: BuildDetail?
+
+    public init(actionId: String, status: String, projectId: String, projectName: String,
+                branch: String, environment: String? = nil, pipelineNumber: Int? = nil, build: BuildDetail? = nil) {
+        self.actionId = actionId
+        self.status = status
+        self.projectId = projectId
+        self.projectName = projectName
+        self.branch = branch
+        self.environment = environment
+        self.pipelineNumber = pipelineNumber
+        self.build = build
     }
 }
 public struct OAuthResponse: Decodable { public let url: URL }

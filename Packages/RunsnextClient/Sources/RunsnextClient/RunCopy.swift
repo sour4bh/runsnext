@@ -5,6 +5,9 @@ import RunsnextCore
 /// same thing about the same run.
 public enum RunCopy {
     public static let pendingApprovals = "Pending approvals"
+    public static let liveRuns = "Live"
+    public static let watchLive = "Watch Live"
+    public static let startingPipeline = "Starting pipeline…"
     public static let heldFor = "held for"
     public static let superseded = "Superseded"
     public static let noCommitMessage = "No commit message"

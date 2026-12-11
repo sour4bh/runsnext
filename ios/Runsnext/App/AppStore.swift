@@ -22,6 +22,7 @@ final class AppStore {
     #endif
     var projects: [ProjectSummary] = []
     var armedBuildIDs: Set<String> = []
+    var liveRuns: [LiveRun] = []
     var preferences = NotificationPreferences()
     var watchLimit = WatchlistPolicy.defaultLimit
     var updatedAt: Date?
@@ -59,6 +60,7 @@ final class AppStore {
     var accountEpoch = UUID()
     var activeSessionID: UUID?
     var activation: Task<Void, Never>?
+    var livePollTask: Task<Void, Never>?
 
     init(configuration: AppConfiguration = .current, api: APIClient? = nil) {
         self.configuration = configuration
@@ -131,11 +133,15 @@ final class AppStore {
             activityPageReload.invalidate()
             activation?.cancel()
             activation = nil
+            cancelLivePolling()
             return
         }
         if !configuration.isDemo { Task { await updates.check() } }
         guard didStart, !isStarting, isSignedIn, !configuration.isDemo else { return }
         await activateAccount()
+        if isSignedIn, liveRuns.contains(where: \.isActive) {
+            ensureLivePolling(immediate: true)
+        }
     }
 
     func signIn(_ result: Result<ASAuthorization, Error>, nonce: AppleSignInNonce?) async {
@@ -225,6 +231,8 @@ final class AppStore {
         activeSessionID = nil
         activation?.cancel()
         activation = nil
+        cancelLivePolling()
+        liveRuns = []
         workspaceReload.invalidate()
         activityReload.invalidate()
         activityPageReload.invalidate()

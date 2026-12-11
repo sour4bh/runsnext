@@ -864,6 +864,16 @@
               "type": "string",
               "format": "uuid"
             }
+          },
+          {
+            "name": "sync",
+            "in": "query",
+            "required": false,
+            "description": "When set to 1, persists any newer provider status or job transitions back to stored builds and updates Live Activities and macOS silent sync.",
+            "schema": {
+              "type": "string",
+              "enum": ["1"]
+            }
           }
         ]
       }
@@ -1096,6 +1106,44 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/Action"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ]
+      }
+    },
+    "/v1/actions/{id}/live": {
+      "get": {
+        "summary": "Resolve a triggered deploy, retry, or approval action to its live BuildDetail and persist fresh provider state",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionLive"
                 }
               }
             }
@@ -1842,11 +1890,50 @@
               "failed",
               "uncertain"
             ]
+          },
+          "message": {
+            "type": "string"
+          },
+          "buildId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "pipelineId": {
+            "type": "string"
+          },
+          "pipelineNumber": {
+            "type": "integer"
           }
         },
         "required": [
           "id",
           "status"
+        ]
+      },
+      "ActionLive": {
+        "type": "object",
+        "properties": {
+          "actionId": { "type": "string", "format": "uuid" },
+          "status": { "type": "string" },
+          "projectId": { "type": "string", "format": "uuid" },
+          "projectName": { "type": "string" },
+          "branch": { "type": "string" },
+          "environment": { "type": "string" },
+          "pipelineNumber": { "type": "integer" },
+          "build": {
+            "anyOf": [
+              { "$ref": "#/components/schemas/BuildDetail" },
+              { "type": "null" }
+            ]
+          }
+        },
+        "required": [
+          "actionId",
+          "status",
+          "projectId",
+          "projectName",
+          "branch",
+          "build"
         ]
       },
       "Activity": {

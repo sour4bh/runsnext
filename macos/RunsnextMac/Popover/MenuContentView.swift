@@ -241,7 +241,7 @@ struct MenuContentView: View {
                 actionTitle: "Open runsnext to Sign In",
                 action: openWorkspace
             )
-        } else if store.repoCards.isEmpty && store.deployHolds.isEmpty && approvals.isEmpty {
+        } else if store.repoCards.isEmpty && store.deployHolds.isEmpty && approvals.isEmpty && store.liveRuns.isEmpty {
             if store.loadingWorkspace && store.workspace == nil {
                 VStack(spacing: 14) {
                     ProgressView()
@@ -267,6 +267,37 @@ struct MenuContentView: View {
                     let holds = filteredHolds
                     let gates = filteredApprovals
                     let cards = filteredCards
+
+                    if !store.liveRuns.isEmpty {
+                        MenuLiveSection(
+                            runs: store.liveRuns,
+                            armedBuildIDs: store.armedBuildIDs,
+                            productionBranches: store.workspace?.productionBranches ?? ProductionBranches.defaults,
+                            busyID: preparingApprovalID ?? store.submittingBuildID,
+                            onToggleExpand: { store.toggleLiveRunExpanded($0) },
+                            onDismiss: { store.dismissLiveRun($0) },
+                            onApproveJob: { build, job in
+                                guard let approvalID = job.approvalRequestId else { return }
+                                let request = WorkflowActionRequest(buildID: build.id, action: .approve(approvalID))
+                                let target = [build.projectName, build.branch, job.name].joined(separator: " · ")
+                                let action = MacAction(request, target: target, titleOverride: "Approve", jobName: job.name, build: build)
+                                prompt = MenuPrompt(kind: .approve(build), action: action)
+                            },
+                            onToggleAutoApprove: { build, armed in
+                                Task { await store.setAutoApprove(buildID: build.id, armed: armed) }
+                            },
+                            onCancel: { build in
+                                prompt = MenuPrompt(kind: .cancel(build), action: cancelAction(build))
+                            },
+                            onRetry: { build in
+                                prompt = MenuPrompt(kind: .retry(build),
+                                                    action: MacAction(WorkflowActionRequest(buildID: build.id, action: .retry),
+                                                                      target: target(build), build: build))
+                            },
+                            onOpenURL: openURL,
+                            onShowDetails: showDetails
+                        )
+                    }
 
                     if !holds.isEmpty {
                         DeployHoldStrip(
@@ -519,20 +550,22 @@ struct MenuContentView: View {
             showDetails: showDetails,
             retry: { build in
                 prompt = MenuPrompt(kind: .retry(build),
-                                    action: MacAction(WorkflowActionRequest(buildID: build.id, action: .retry), target: target(build)))
+                                    action: MacAction(WorkflowActionRequest(buildID: build.id, action: .retry),
+                                                      target: target(build), build: build))
             },
             cancel: { build in prompt = MenuPrompt(kind: .cancel(build), action: cancelAction(build)) },
             deploy: { project, branch in deployTarget = DeployTarget(project: project, branch: branch) },
             toggleAutoApprove: { build, armed in
                 Task { await store.setAutoApprove(buildID: build.id, armed: armed) }
-            }
+            },
+            watchLive: { build in store.watchLive(build) }
         )
     }
 
     private func target(_ build: BuildSummary) -> String { "\(build.projectName) · \(build.branch)" }
 
     private func cancelAction(_ build: BuildSummary) -> MacAction {
-        MacAction(WorkflowActionRequest(buildID: build.id, action: .cancel), target: target(build))
+        MacAction(WorkflowActionRequest(buildID: build.id, action: .cancel), target: target(build), build: build)
     }
 
     private func open(build: BuildSummary) {

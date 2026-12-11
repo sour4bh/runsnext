@@ -43,6 +43,7 @@ extension AppStore {
         if watchLimit != workspace.watchLimit { watchLimit = workspace.watchLimit }
         if repositories != workspace.repositories.items { repositories = workspace.repositories.items }
         if updatedAt != workspace.repositories.updatedAt { updatedAt = workspace.repositories.updatedAt }
+        reconcileLiveRuns(with: workspace.repositories.items.flatMap(\.builds))
     }
 
     func refreshCatalog(_ connection: Connection) async {

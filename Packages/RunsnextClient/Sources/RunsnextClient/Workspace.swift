@@ -308,4 +308,13 @@ extension APIClient {
     public func disarmAutoApprove(_ buildID: String) async throws {
         let _: EmptyResponse = try await mutate("/v1/builds/\(Self.component(buildID))/auto-approve", method: "DELETE")
     }
+
+    public func actionLive(_ actionID: String) async throws -> ActionLiveResponse {
+        try await get("/v1/actions/\(Self.component(actionID))/live")
+    }
+
+    public func buildDetail(_ buildID: String, sync: Bool = false) async throws -> BuildDetail {
+        let suffix = sync ? "?sync=1" : ""
+        return try await get("/v1/builds/\(Self.component(buildID))\(suffix)")
+    }
 }

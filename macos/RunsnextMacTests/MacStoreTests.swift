@@ -415,11 +415,163 @@ final class MacStoreTests: XCTestCase {
 
         XCTAssertTrue(store.deployHolds.isEmpty, "workspace refresh finishes before submitAction returns")
         XCTAssertEqual(store.repoCards.first?.branches.first?.circleCIBuild?.status, "running")
-        XCTAssertEqual(store.actionMessage, "Deploy accepted.")
+        XCTAssertEqual(store.liveRuns.first?.buildID, "b-hold", "approving pins a live run card instead of a static banner")
+        XCTAssertEqual(store.liveRuns.first?.phase, .running)
+        XCTAssertNil(store.actionMessage)
         XCTAssertNil(store.submittingBuildID)
+
+        // Closing the popover stops live polling cleanly.
+        store.updateVisibility(windowVisible: false, popoverVisible: false)
+    }
+
+    func testSubmittingCancelShowsAndAutoDismissesTransientActionMessage() async throws {
+        var buildStatus = "running"
+        func workspaceJSON() -> String {
+            """
+            {
+              "connections": [{ "id": "c1", "provider": "circleci", "label": "octocat", "needsReconnect": false }],
+              "projects": [{ "id": "p1", "connectionId": "c1", "provider": "circleci", "name": "api", "repository": "https://github.com/org/api", "isWatched": true, "monitoringMode": "webhook", "followMode": "all" }],
+              "preferences": { "success": true, "failure": true, "approval": true, "started": false },
+              "armedBuildIds": [],
+              "watchLimit": 10,
+              "repositories": { "items": [{ "id": "repo-1", "name": "api", "repository": "https://github.com/org/api", "builds": [
+                { "id": "b-run", "projectId": "p1", "provider": "circleci", "projectName": "api", "branch": "main",
+                  "status": "\(buildStatus)", "workflowName": "test", "updatedAt": "2026-10-16T08:02:00Z" }
+              ] }], "updatedAt": "2026-10-16T08:03:00Z" }
+            }
+            """
+        }
+
+        MacMockURLProtocol.handler = { request in
+            let path = request.url?.path ?? ""
+            if path == "/v1/workspace" { return (200, Data(workspaceJSON().utf8)) }
+            if path == "/v1/builds/b-run/actions", request.httpMethod == "POST" {
+                buildStatus = "canceled"
+                return (202, Data(#"{"id":"act-cancel","status":"succeeded","buildId":"b-run"}"#.utf8))
+            }
+            return (404, Data(#"{"error":{"code":"not_found","message":"Not found"}}"#.utf8))
+        }
+        defer { MacMockURLProtocol.handler = nil }
+
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [MacMockURLProtocol.self]
+        let client = APIClient(baseURL: URL(string: "https://runsnext.example"), session: URLSession(configuration: config), vault: MacStubSession())
+        let store = MacStore(api: client)
+        store.actionMessageAutoDismissDelay = .milliseconds(50)
+
+        let loaded = expectation(description: "Workspace loaded")
+        store.presentationDidChange = { presentation in
+            if !presentation.repoCards.isEmpty { loaded.fulfill() }
+        }
+        store.updateVisibility(windowVisible: false, popoverVisible: true)
+        await fulfillment(of: [loaded], timeout: 3)
+        store.presentationDidChange = nil
+
+        let cancel = MacAction(WorkflowActionRequest(buildID: "b-run", action: .cancel), target: "api · main")
+        await store.submitAction(cancel)
+        XCTAssertEqual(store.actionMessage, "Cancel accepted.")
 
         try await Task.sleep(for: .milliseconds(120))
         XCTAssertNil(store.actionMessage, "transient acceptance banner auto-dismisses")
+    }
+
+    func testDeployingPinsLiveRunResolvesPipelineTracksJobsAndStopsPollingWhenClosed() async throws {
+        var actionLiveCalls = 0
+        var buildSyncCalls = 0
+        var resolvedInWorkspace = false
+        var buildStatus = "running"
+
+        func workspaceJSON() -> String {
+            let buildsJSON = resolvedInWorkspace ? """
+                [{ "id": "b-dep", "projectId": "p1", "provider": "circleci", "projectName": "support-chatbot", "branch": "feat/live",
+                   "status": "\(buildStatus)", "workflowName": "devnet-manual-deploy", "environment": "devnet", "buildNumber": 88,
+                   "updatedAt": "2026-10-16T08:05:00Z" }]
+                """ : "[]"
+            return """
+            {
+              "connections": [{ "id": "c1", "provider": "circleci", "label": "octocat", "needsReconnect": false }],
+              "projects": [{ "id": "p1", "connectionId": "c1", "provider": "circleci", "name": "support-chatbot", "repository": "https://github.com/org/support-chatbot", "isWatched": true, "monitoringMode": "webhook", "followMode": "all" }],
+              "preferences": { "success": true, "failure": true, "approval": true, "started": false },
+              "armedBuildIds": [],
+              "watchLimit": 10,
+              "repositories": { "items": [{ "id": "repo-1", "name": "support-chatbot", "repository": "https://github.com/org/support-chatbot", "builds": \(buildsJSON) }], "updatedAt": "2026-10-16T08:05:00Z" }
+            }
+            """
+        }
+
+        MacMockURLProtocol.handler = { request in
+            let path = request.url?.path ?? ""
+            let query = request.url?.query ?? ""
+            if path == "/v1/workspace" {
+                return (200, Data(workspaceJSON().utf8))
+            }
+            if path == "/v1/projects/p1/deploy", request.httpMethod == "POST" {
+                return (202, Data(#"{"id":"act-dep","status":"succeeded","pipelineId":"pipe-1","pipelineNumber":88}"#.utf8))
+            }
+            if path == "/v1/actions/act-dep/live" {
+                actionLiveCalls += 1
+                if actionLiveCalls == 1 {
+                    return (200, Data(#"{"actionId":"act-dep","status":"starting","projectId":"p1","projectName":"support-chatbot","branch":"feat/live","environment":"devnet","pipelineNumber":88,"build":null}"#.utf8))
+                }
+                resolvedInWorkspace = true
+                return (200, Data(#"{"actionId":"act-dep","status":"ready","projectId":"p1","projectName":"support-chatbot","branch":"feat/live","environment":"devnet","pipelineNumber":88,"build":{"id":"b-dep","projectId":"p1","provider":"circleci","projectName":"support-chatbot","branch":"feat/live","status":"running","environment":"devnet","buildNumber":88,"updatedAt":"2026-10-16T08:05:00Z","jobs":[{"id":"j1","name":"build-image","status":"running"}],"availableActions":["cancel"]}}"#.utf8))
+            }
+            if path == "/v1/builds/b-dep", query == "sync=1" {
+                buildSyncCalls += 1
+                if buildSyncCalls >= 2 { buildStatus = "success" }
+                return (200, Data(#"{"id":"b-dep","projectId":"p1","provider":"circleci","projectName":"support-chatbot","branch":"feat/live","status":"\#(buildStatus)","environment":"devnet","buildNumber":88,"updatedAt":"2026-10-16T08:06:00Z","jobs":[{"id":"j1","name":"build-image","status":"\#(buildStatus)"}],"availableActions":["\#(buildStatus == "success" ? "retry" : "cancel")"]}"#.utf8))
+            }
+            return (404, Data(#"{"error":{"code":"not_found","message":"Not found"}}"#.utf8))
+        }
+        defer { MacMockURLProtocol.handler = nil }
+
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [MacMockURLProtocol.self]
+        let client = APIClient(baseURL: URL(string: "https://runsnext.example"), session: URLSession(configuration: config), vault: MacStubSession())
+        let store = MacStore(api: client)
+        store.livePollOverrideInterval = .milliseconds(30)
+
+        let loaded = expectation(description: "Initial workspace loaded")
+        store.presentationDidChange = { presentation in
+            if !presentation.repoCards.isEmpty { loaded.fulfill() }
+        }
+        store.updateVisibility(windowVisible: false, popoverVisible: true)
+        await fulfillment(of: [loaded], timeout: 3)
+        store.presentationDidChange = nil
+
+        let deployAction = MacAction(
+            PipelineRequest(projectID: "p1", branch: "feat/live", environment: "devnet"),
+            target: "support-chatbot · feat/live · devnet",
+            projectName: "support-chatbot"
+        )
+        await store.submitAction(deployAction)
+        XCTAssertEqual(store.liveRuns.count, 1)
+        XCTAssertEqual(store.liveRuns[0].phase, .starting)
+        XCTAssertEqual(store.liveRuns[0].pipelineNumber, 88)
+
+        // Wait for pipeline resolution (2 actionLive polls) + first buildDetail?sync=1 poll.
+        for _ in 0..<40 where store.liveRuns.first?.buildID == nil {
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertEqual(store.liveRuns.first?.buildID, "b-dep")
+        XCTAssertEqual(store.liveRuns.first?.phase, .running)
+
+        // Close popover: polling must stop immediately (zero idle requests while closed).
+        store.updateVisibility(windowVisible: false, popoverVisible: false)
+        try await Task.sleep(for: .milliseconds(40))
+        let countWhileClosed = buildSyncCalls
+        try await Task.sleep(for: .milliseconds(120))
+        XCTAssertEqual(buildSyncCalls, countWhileClosed, "closed popover must run zero live polls")
+
+        // Reopen popover: polling resumes immediately and stops automatically upon terminal state.
+        store.updateVisibility(windowVisible: false, popoverVisible: true)
+        for _ in 0..<40 where store.liveRuns.first?.phase != .succeeded {
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertEqual(store.liveRuns.first?.phase, .succeeded)
+        let countAfterDone = buildSyncCalls
+        try await Task.sleep(for: .milliseconds(120))
+        XCTAssertEqual(buildSyncCalls, countAfterDone, "terminal live run must stop polling")
     }
 
     private static func body(of request: URLRequest) throws -> Data {

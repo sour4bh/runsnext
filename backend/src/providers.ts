@@ -202,6 +202,20 @@ export class HTTPProviders implements ProviderClient {
         }
         return builds;
     }
+    async pipelineWorkflows(pipelineId: string, project: ProviderProject, { provider, token }: ProviderAccess) {
+        if (provider !== 'circleci') return [];
+        const [pipeline, workflows] = await Promise.all([
+            this.request('circleci', token, `/api/v2/pipeline/${component(pipelineId)}`),
+            this.request('circleci', token, `/api/v2/pipeline/${component(pipelineId)}/workflow`),
+        ]);
+        const items: Json[] = Array.isArray(workflows?.items) ? workflows.items : [];
+        if (!items.length) return [];
+        const builds: ProviderBuild[] = [];
+        for (const workflow of items.slice(0, 4)) {
+            builds.push(await this.workflow(workflow.id, project, token, pipeline, workflow));
+        }
+        return builds;
+    }
     async detail(remoteId: string, project: ProviderProject, { provider, token }: ProviderAccess) {
         if (provider === 'circleci') return this.workflow(remoteId, project, token);
         const deployment = await this.request('vercel', token, `/v13/deployments/${component(remoteId)}${query({ teamId: project.metadata.teamId })}`);
