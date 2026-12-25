@@ -26,7 +26,7 @@ enum MenuBarIconStyle: String, CaseIterable, Identifiable {
         switch self {
         case .minimal: "Changes only when a run needs you. Hover over the icon to see which."
         case .status: "A symbol for running, failed and waiting for approval."
-        case .counts: "Adds a count beside the symbol, such as “2 failed”. Takes more menu bar space."
+        case .counts: "Adds counts beside the symbol, such as “1 failed · 2 running”. Takes more menu bar space."
         }
     }
 
@@ -76,14 +76,14 @@ enum MenuBarIconRenderer {
         button.setAccessibilityLabel(status.spokenSummary)
     }
 
-    /// The text beside the symbol. Short enough for a crowded menu bar: approvals and
-    /// failures when there are any, otherwise the running count.
+    /// The text beside the symbol: every state with runs in it, what needs you first.
+    /// An old failure must not hide the runs in progress.
     static func title(_ style: MenuBarIconStyle, _ status: MenuBarStatus) -> String {
         guard style == .counts else { return "" }
         var parts: [String] = []
         if status.approvals > 0 { parts.append(status.approvals == 1 ? "1 approval" : "\(status.approvals) approvals") }
         if status.failures > 0 { parts.append("\(status.failures) failed") }
-        if parts.isEmpty, status.running > 0 { parts.append("\(status.running) running") }
+        if status.running > 0 { parts.append("\(status.running) running") }
         return parts.joined(separator: " · ")
     }
 
