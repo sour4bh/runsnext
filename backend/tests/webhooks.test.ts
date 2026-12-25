@@ -4,7 +4,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 import { createApp } from '../src/app.js';
 import { authenticate, login } from '../src/auth.js';
 import { sealProviderCredential } from '../src/connections.js';
-import { dispatch, retainRecentHistory, recover, RetryWork, runEventJob, runPushJob, type WorkKind } from '../src/jobs.js';
+import { dispatch, retainRecentHistory, recover, RetryWork, runEventJob, runPollJob, runPushJob, type WorkKind } from '../src/jobs.js';
 import { migrations } from '../src/migrations.js';
 import { pollProject } from '../src/monitor.js';
 import { HTTPProviders, normalizeStatus } from '../src/providers.js';
@@ -241,10 +241,10 @@ describe('provider-event monitoring', () => {
         const hook = await hooks.configure(owner.accountId, owner.projectId, 'provider');
         await expect(hooks.receive(hook.id, signed(hook.id, circleEvent('workflow-completed'), hook.secret!))).rejects.toThrow('Queue unavailable');
         expect((await db.query('SELECT id FROM webhook_events')).rows).toHaveLength(1);
-        expect(await recover(db, enqueue)).toEqual({ events: 1, notifications: 0 });
+        expect(await recover(db, enqueue)).toEqual({ events: 1, projects: 0, notifications: 0 });
         expect(enqueue.mock.calls[0]?.[0]).toBe('event');
         await new Webhooks(db, provider).process(enqueue.mock.calls[0]![1]);
-        expect(await recover(db, enqueue)).toEqual({ events: 0, notifications: 0 });
+        expect(await recover(db, enqueue)).toEqual({ events: 0, projects: 0, notifications: 0 });
         const push = randomUUID();
         await db.query(`INSERT INTO outbox(id,account_id,target_id,target_kind,token,environment,payload)
             SELECT $1,account_id,id,'device',token,environment,'{}'::jsonb FROM devices WHERE account_id=$2`, [push, owner.accountId]);
@@ -257,6 +257,51 @@ describe('provider-event monitoring', () => {
         await db.query("UPDATE webhook_events SET created_at=now()-interval '31 days'");
         await retainRecentHistory(db);
         expect((await db.query('SELECT id FROM webhook_events')).rows).toHaveLength(0);
+    });
+
+    it('re-reads a run whose finishing event was not applied because it switched the project to webhooks', async () => {
+        const owner = await seed(), hooks = new Webhooks(db, provider, enqueue), remoteId = randomUUID();
+        const run = (status: 'running' | 'success'): ProviderBuild => ({ remoteId, projectId: owner.projectId, provider: 'circleci', projectName: 'App',
+            branch: 'main', status, startedAt: timestamp(-60000), updatedAt: timestamp(), jobs: [], availableActions: [],
+            ...(status === 'success' ? { finishedAt: timestamp() } : {}) });
+        const status = async () => (await one<{ status: string }>(db, 'SELECT status FROM builds WHERE project_id=$1', [owner.projectId]))?.status;
+        const hook = await hooks.configure(owner.accountId, owner.projectId, 'provider');
+        await hooks.setMode(owner.accountId, owner.projectId, 'webhook');
+        // The last minute poll sees the run in progress; its completion is the first delivery, so it only makes the switch.
+        await pollProject(db, { ...provider, builds: async () => [run('running')] }, owner.projectId);
+        await runEventJob(db, provider, await deliver(hook.id, circleEvent('workflow-completed', remoteId), hook.secret!), enqueue);
+        expect((await hooks.get(owner.accountId, owner.projectId)).mode).toBe('webhook');
+        expect(await status()).toBe('running');
+
+        // A run that changed within the hour is still waiting for its events.
+        enqueue.mockClear();
+        expect(await recover(db, enqueue)).toMatchObject({ projects: 0 });
+        await db.query("UPDATE builds SET observed_at=now()-interval '61 minutes'");
+        expect(await recover(db, enqueue)).toMatchObject({ projects: 1 });
+        expect(enqueue.mock.calls).toEqual([['poll', owner.projectId, expect.stringMatching(/^recover:poll:/)]]);
+        await runPollJob(db, { ...provider, detail: async () => run('success') }, owner.projectId, enqueue);
+        expect(await status()).toBe('success');
+        expect(await recover(db, enqueue)).toMatchObject({ projects: 0 });
+    });
+
+    it('leaves approvals and projects it cannot or should not read out of the hourly re-read', async () => {
+        const owner = await seed();
+        const store = (status: string) => db.query(`INSERT INTO builds(id,project_id,remote_id,status,data,observed_at)
+            VALUES($1,$2,$3,$4,'{}'::jsonb,now()-interval '2 hours')`, [randomUUID(), owner.projectId, randomUUID(), status]);
+        await db.query("UPDATE projects SET monitoring_mode='webhook' WHERE id=$1", [owner.projectId]);
+        await store('approval');
+        expect(await recover(db, enqueue)).toMatchObject({ projects: 0 });
+        await store('running');
+        for (const [off, on] of [
+            ["UPDATE projects SET monitoring_mode='manual'", "UPDATE projects SET monitoring_mode='webhook'"],
+            ['UPDATE projects SET watched=false', 'UPDATE projects SET watched=true'],
+            ['UPDATE connections SET needs_reconnect=true', 'UPDATE connections SET needs_reconnect=false'],
+        ] as const) {
+            await db.query(off);
+            expect(await recover(db, enqueue)).toMatchObject({ projects: 0 });
+            await db.query(on);
+        }
+        expect(await recover(db, enqueue)).toMatchObject({ projects: 1 });
     });
 
     it('commits a silent first manual refresh and exposes no minute dispatcher queries after explicit cutover', async () => {

@@ -59,10 +59,17 @@ export async function recover(db: Database, enqueue: Enqueue) {
         WHERE d.processed_at IS NULL AND d.next_attempt_at<=now() AND e.created_at>now()-interval '24 hours'
         ORDER BY d.next_attempt_at LIMIT 500`);
     for (const event of events.rows) await enqueue('event', event.id, `recover:event:${event.id}:${bucket}`);
+    // A webhook project hears about a run only through its events. One that was lost, or that switched the
+    // project to webhooks and so was not applied, would leave the run active for good. Read those projects again.
+    const projects = await db.query<{ id: string }>(`UPDATE projects p SET sync_until=GREATEST(COALESCE(p.sync_until,now()),now()+interval '10 minutes')
+        FROM connections c WHERE c.id=p.connection_id AND p.watched AND p.monitoring_mode='webhook' AND NOT c.needs_reconnect
+        AND EXISTS(SELECT 1 FROM builds b WHERE b.project_id=p.id AND b.status IN ('queued','running') AND b.observed_at<now()-interval '1 hour')
+        RETURNING p.id`);
+    for (const project of projects.rows) await enqueue('poll', project.id, `recover:poll:${project.id}:${bucket}`);
     const notifications = await dispatchPushes(db, enqueue);
     await expireInterruptedActions(db);
     await resolveAppVersions(db, { forceRefresh: true });
-    return { events: events.rows.length, notifications };
+    return { events: events.rows.length, projects: projects.rows.length, notifications };
 }
 
 export async function retainRecentHistory(db: Database) {
