@@ -65,6 +65,16 @@ public struct BuildSummary: Codable, Identifiable, Hashable {
         return nil
     }
 
+    /// What this run's deploy replaces: its environment or, when that is not known, whatever its
+    /// deploy workflow ships to. Nil for other runs, such as tests, which replace nothing.
+    public func deployTarget(productionBranches: [String]) -> String? {
+        guard provider == .circleci else { return nil }
+        if let environment = deployEnvironment(productionBranches: productionBranches) { return environment.rawValue }
+        guard let workflow = workflowName?.lowercased(),
+              workflow.split(whereSeparator: { !$0.isLetter }).contains("deploy") else { return nil }
+        return workflow
+    }
+
     public func isDeployHold(productionBranches: [String]) -> Bool {
         provider == .circleci && normalizedStatus.isPending && deployEnvironment(productionBranches: productionBranches) != nil
     }

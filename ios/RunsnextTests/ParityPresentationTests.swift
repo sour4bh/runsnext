@@ -1,3 +1,4 @@
+import RunsnextCore
 import XCTest
 @testable import RunsnextClient
 
@@ -88,6 +89,46 @@ final class ParityPresentationTests: XCTestCase {
 
         let liveRow = presentation.repoCards[0].branches.first { $0.branch == "feat/live" }
         XCTAssertEqual(liveRow?.deployBadges, [DeployBadgeModel(environment: .devnet, isDeploying: false)])
+    }
+
+    func testAFailedDeployNeedsAttentionOnlyWhileItIsTheLatestDeployToItsTarget() {
+        let docs = project(id: "c1", name: "docs"), api = project(id: "c2", name: "api", repository: "https://github.com/org/api")
+        func present(_ builds: [BuildSummary]) -> WorkspacePresentation {
+            WorkspacePresentation.build(projects: [docs, api], builds: builds, productionBranches: ProductionBranches.defaults)
+        }
+        let failed = build(id: "old", projectId: "c1", branch: "feat/banner", status: "failed", started: 100, workflowName: "deploy-devnet")
+        XCTAssertEqual(present([failed]).attentionRuns.map(\.id), ["old"])
+
+        // A newer deploy from another branch replaced it, whether it passed or is still running.
+        for status in ["success", "running"] {
+            let replaced = present([failed, build(id: "new", projectId: "c1", branch: "develop", status: status, started: 200, workflowName: "deploy-devnet")])
+            XCTAssertEqual(replaced.attentionRuns.map(\.id), [], status)
+            XCTAssertEqual(replaced.recentRuns.map(\.id), ["new", "old"], status)
+            XCTAssertEqual(replaced.repoCards.first { $0.title == "docs" }?.aggregateStatus, BuildStatus(from: status))
+        }
+        // When the newer deploy failed too, only that one counts.
+        XCTAssertEqual(present([failed, build(id: "new", projectId: "c1", branch: "develop", status: "failed", started: 200, workflowName: "deploy-devnet")])
+            .attentionRuns.map(\.id), ["new"])
+        // A canceled run deployed nothing, and another workflow or project is another target.
+        for other in [
+            build(id: "x", projectId: "c1", branch: "develop", status: "canceled", started: 200, workflowName: "deploy-devnet"),
+            build(id: "x", projectId: "c1", branch: "main", status: "success", started: 200, workflowName: "deploy-prod"),
+            build(id: "x", projectId: "c2", branch: "develop", status: "success", started: 200, workflowName: "deploy-devnet"),
+        ] {
+            XCTAssertEqual(present([failed, other]).attentionRuns.map(\.id), ["old"])
+        }
+    }
+
+    func testANewerRunElsewhereDoesNotReplaceAFailedTestOrAFailedProductionDeploy() {
+        let circle = project(id: "c1", name: "api")
+        let presentation = WorkspacePresentation.build(projects: [circle], builds: [
+            build(id: "test-failed", projectId: "c1", branch: "feat/a", status: "failed", started: 110, workflowName: "test"),
+            build(id: "test-passed", projectId: "c1", branch: "feat/b", status: "success", started: 200, workflowName: "test"),
+            build(id: "prod-failed", projectId: "c1", branch: "main", status: "failed", started: 100, workflowName: "build-and-deploy"),
+            build(id: "devnet-live", projectId: "c1", branch: "develop", status: "success", started: 300, workflowName: "build-and-deploy"),
+        ], productionBranches: ProductionBranches.defaults)
+
+        XCTAssertEqual(presentation.attentionRuns.map(\.id), ["test-failed", "prod-failed"])
     }
 
     func testBuildAndDeployOnACustomProductionBranchIsNeitherADevnetBadgeNorAHold() {
