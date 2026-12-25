@@ -97,6 +97,8 @@ public struct MergedRepoCardModel: Identifiable, Equatable {
     public let vercelProjects: [ProjectSummary]
     public let builds: [BuildSummary]
     public let branches: [MergedBranchRow]
+    /// Failed deploys that a newer deploy to the same target has replaced.
+    public let supersededFailureIDs: Set<String>
 
     public var projects: [ProjectSummary] {
         (circleCIProject.map { [$0] } ?? []) + vercelProjects
@@ -118,7 +120,7 @@ public struct MergedRepoCardModel: Identifiable, Equatable {
     }
 
     public var aggregateStatus: BuildStatus {
-        let statuses = branches.map(\.aggregateStatus)
+        let statuses = branches.flatMap(\.allBuilds).filter { !supersededFailureIDs.contains($0.id) }.map(\.normalizedStatus)
         if statuses.contains(where: \.isPending) { return .onHold }
         if statuses.contains(where: \.isRunning) { return .running }
         if statuses.contains(where: \.isFailure) { return .failed }
@@ -205,6 +207,7 @@ public struct WorkspacePresentation: Equatable {
         var cards: [MergedRepoCardModel] = []
         var rawHolds: [DeployHoldModel] = []
         var latestBranchBuilds: [BuildSummary] = []
+        var supersededFailureIDs: Set<String> = []
 
         for key in order {
             let members = groups[key] ?? []
@@ -251,6 +254,9 @@ public struct WorkspacePresentation: Equatable {
                     rawHolds.append(DeployHoldModel(build: build, environment: env, isSuperseded: isSuperseded))
                 }
 
+                let superseded = supersededDeployFailures(circleBuilds, productionBranches: productionBranches)
+                supersededFailureIDs.formUnion(superseded)
+
                 // Group branches across both CircleCI and Vercel.
                 let allBranchNames = Set(circleBuilds.map(\.branch)).union(vercelBuilds.map(\.branch))
                 let vercelByBranch = Dictionary(grouping: vercelBuilds, by: \.branch)
@@ -285,7 +291,8 @@ public struct WorkspacePresentation: Equatable {
                     circleCIProject: cluster.circle,
                     vercelProjects: cluster.vercel,
                     builds: clusterBuilds,
-                    branches: rows
+                    branches: rows,
+                    supersededFailureIDs: superseded
                 ))
             }
         }
@@ -306,7 +313,7 @@ public struct WorkspacePresentation: Equatable {
         let deployHoldIDs = Set(deployHolds.map(\.id))
 
         let attention = latestBranchBuilds.filter { build in
-            guard !deployHoldIDs.contains(build.id) else { return false }
+            guard !deployHoldIDs.contains(build.id), !supersededFailureIDs.contains(build.id) else { return false }
             return build.normalizedStatus.isPending || build.normalizedStatus.isFailure
         }.sorted { left, right in
             let leftPending = left.normalizedStatus.isPending
@@ -392,6 +399,20 @@ public struct WorkspacePresentation: Equatable {
             if seen.insert(key).inserted { kept.append(deployment) }
         }
         return kept
+    }
+
+    /// Branches share a deploy target, so a failed deploy is history once a newer deploy to that
+    /// target has run or started, whichever branch it came from. Expects one project's builds, newest first.
+    private static func supersededDeployFailures(_ builds: [BuildSummary], productionBranches: [String]) -> Set<String> {
+        var replaced: Set<String> = []
+        var superseded: Set<String> = []
+        for build in builds {
+            guard let target = build.deployTarget(productionBranches: productionBranches) else { continue }
+            let status = build.normalizedStatus
+            if status.isFailure, replaced.contains(target) { superseded.insert(build.id) }
+            if status.isSuccess || status.isFailure || status.isRunning { replaced.insert(target) }
+        }
+        return superseded
     }
 
     private static func deduplicateDeployHolds(_ holds: [DeployHoldModel]) -> [DeployHoldModel] {
