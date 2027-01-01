@@ -26,6 +26,7 @@ extension AppStore {
             settingsError = nil
             didLoadSettings = true
             resolveSetup()
+            syncDeviceChecks()
         } catch {
             if isCurrentAccount(epoch), isSceneActive, !(error is CancellationError) {
                 isOffline = true
@@ -39,6 +40,7 @@ extension AppStore {
         if connections != workspace.connections { connections = workspace.connections }
         if projects != workspace.projects { projects = workspace.projects }
         if armedBuildIDs != workspace.armedBuildIDSet { armedBuildIDs = workspace.armedBuildIDSet }
+        if devicePolling != workspace.devicePolling { devicePolling = workspace.devicePolling }
         if preferences != workspace.preferences { preferences = workspace.preferences }
         if watchLimit != workspace.watchLimit { watchLimit = workspace.watchLimit }
         if repositories != workspace.repositories.items { repositories = workspace.repositories.items }

@@ -94,6 +94,8 @@ public enum RunCopy {
     public static let notSwitched = "Not switched"
     public static let monitoringHelp =
         "Use webhooks adds a webhook to the project with your saved token. A project your teammates already set up switches at once. Manual refresh checks the provider only when you refresh the project."
+    public static let deviceChecks =
+        "Checked every 15 minutes, but only while runsnext is open. When the app is closed, alerts for this project are not guaranteed. Use webhooks for alerts at all times, or refresh the project by hand."
     public static let manualSetupHelp = "Add the delivery URL and signing key to the project's webhook settings yourself."
     public static let createSigningKey = "Create signing key"
     public static let secretWithheld = "This webhook is already set up, so its signing key is not shown again."

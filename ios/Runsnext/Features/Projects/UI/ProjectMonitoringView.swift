@@ -25,6 +25,9 @@ struct ProjectMonitoringView: View {
                     if let detail = state.detail {
                         Text(detail).font(RunType.rowMeta).foregroundStyle(Palette.textSecondary)
                     }
+                    if let note = DeviceChecks.note(for: status, devicePolling: store.devicePolling) {
+                        Text(note).font(RunType.rowMeta).foregroundStyle(Palette.textSecondary)
+                    }
                     if let hook = status.providerHook {
                         if let method = hook.setupMethod { LabeledContent(RunCopy.webhookSetup, value: method) }
                         if hook.isShared {

@@ -456,6 +456,9 @@ private struct MacMonitoringSheet: View {
                         if let detail = state.detail {
                             Text(detail).foregroundStyle(.secondary)
                         }
+                        if let note = DeviceChecks.note(for: configuration, devicePolling: store.workspace?.devicePolling) {
+                            Text(note).foregroundStyle(.secondary)
+                        }
                         if let hook = configuration.providerHook {
                             if let method = hook.setupMethod { LabeledContent(RunCopy.webhookSetup, value: method) }
                             if hook.isShared { Text(RunCopy.sharedWithOthers).foregroundStyle(.secondary) }

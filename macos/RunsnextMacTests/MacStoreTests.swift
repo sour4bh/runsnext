@@ -574,6 +574,96 @@ final class MacStoreTests: XCTestCase {
         XCTAssertEqual(buildSyncCalls, countAfterDone, "terminal live run must stop polling")
     }
 
+    private static func deviceWorkspaceJSON(devicePolling: Bool?) -> Data {
+        let field = devicePolling.map { "\"devicePolling\": \($0)," } ?? ""
+        return Data("""
+        {
+          \(field)
+          "connections": [{ "id": "c1", "provider": "circleci", "label": "octocat", "needsReconnect": false }],
+          "projects": [{ "id": "p1", "connectionId": "c1", "provider": "circleci", "name": "api", "repository": null,
+                         "isWatched": true, "monitoringMode": "legacy", "followMode": "all" }],
+          "preferences": { "success": true, "failure": true, "approval": true, "started": false },
+          "armedBuildIds": [],
+          "watchLimit": 10,
+          "repositories": { "items": [], "updatedAt": "2026-10-16T08:03:00Z" }
+        }
+        """.utf8)
+    }
+
+    func testDeviceCheckRunsOnOpeningReloadsOnChangeAndWaitsOutTheCooldownOnReopening() async throws {
+        var workspaceReads = 0
+        var checkBodies: [[String: String]] = []
+        let checked = expectation(description: "Opening the window checks due projects")
+        let reloaded = expectation(description: "A changed check reloads the workspace")
+        let reopened = expectation(description: "Opening the popover reads the workspace")
+        let secondCheck = expectation(description: "Reopening inside the cooldown does not check again")
+        secondCheck.isInverted = true
+        MacMockURLProtocol.headers = ["ETag": "\"w-1\""]
+        MacMockURLProtocol.handler = { request in
+            switch request.url?.path {
+            case "/v1/workspace":
+                workspaceReads += 1
+                if workspaceReads == 2 { reloaded.fulfill() }
+                if workspaceReads == 3 { reopened.fulfill() }
+                return (200, Self.deviceWorkspaceJSON(devicePolling: true))
+            case "/v1/monitoring/check":
+                XCTAssertEqual(request.httpMethod, "POST")
+                checkBodies.append(try XCTUnwrap(JSONSerialization.jsonObject(with: Self.body(of: request)) as? [String: String]))
+                if checkBodies.count == 1 { checked.fulfill() } else { secondCheck.fulfill() }
+                return (200, Data(#"{"changed":true}"#.utf8))
+            default:
+                return (404, Data(#"{"error":{"code":"not_found","message":"Not found"}}"#.utf8))
+            }
+        }
+        defer {
+            MacMockURLProtocol.handler = nil
+            MacMockURLProtocol.headers = [:]
+        }
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [MacMockURLProtocol.self]
+        let client = APIClient(baseURL: URL(string: "https://runsnext.example"), session: URLSession(configuration: config), vault: MacStubSession())
+        let store = MacStore(api: client)
+
+        store.updateVisibility(windowVisible: true, popoverVisible: false)
+        await fulfillment(of: [checked, reloaded], timeout: 3, enforceOrder: true)
+        XCTAssertEqual(checkBodies, [["workspaceETag": "\"w-1\""]])
+
+        store.updateVisibility(windowVisible: false, popoverVisible: false)
+        store.updateVisibility(windowVisible: false, popoverVisible: true)
+        await fulfillment(of: [reopened], timeout: 3)
+        await fulfillment(of: [secondCheck], timeout: 0.3)
+        XCTAssertEqual(workspaceReads, 3, "An unchanged state reads nothing more")
+        store.updateVisibility(windowVisible: false, popoverVisible: false)
+    }
+
+    func testDeviceChecksNeedTheServerToAllowThem() async throws {
+        let loaded = expectation(description: "Workspace read")
+        let checked = expectation(description: "No device check without devicePolling")
+        checked.isInverted = true
+        MacMockURLProtocol.handler = { request in
+            switch request.url?.path {
+            case "/v1/workspace":
+                loaded.fulfill()
+                return (200, Self.deviceWorkspaceJSON(devicePolling: nil))
+            case "/v1/monitoring/check":
+                checked.fulfill()
+                return (200, Data(#"{"changed":false}"#.utf8))
+            default:
+                return (404, Data(#"{"error":{"code":"not_found","message":"Not found"}}"#.utf8))
+            }
+        }
+        defer { MacMockURLProtocol.handler = nil }
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [MacMockURLProtocol.self]
+        let client = APIClient(baseURL: URL(string: "https://runsnext.example"), session: URLSession(configuration: config), vault: MacStubSession())
+        let store = MacStore(api: client)
+
+        store.updateVisibility(windowVisible: true, popoverVisible: false)
+        await fulfillment(of: [loaded], timeout: 3)
+        await fulfillment(of: [checked], timeout: 0.3)
+        store.updateVisibility(windowVisible: false, popoverVisible: false)
+    }
+
     private static func body(of request: URLRequest) throws -> Data {
         if let data = request.httpBody { return data }
         let stream = try XCTUnwrap(request.httpBodyStream)
@@ -598,12 +688,13 @@ private struct MacStubSession: SessionStorage {
 
 private final class MacMockURLProtocol: URLProtocol {
     static var handler: ((URLRequest) throws -> (Int, Data))?
+    static var headers: [String: String] = [:]
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func startLoading() {
         do {
             let (status, data) = try Self.handler?(request) ?? (500, Data())
-            let response = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!
+            let response = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: Self.headers.merging(["Content-Type": "application/json"]) { current, _ in current })!
             client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
             client?.urlProtocol(self, didLoad: data)
             client?.urlProtocolDidFinishLoading(self)
