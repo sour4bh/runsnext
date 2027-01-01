@@ -237,7 +237,12 @@ export class HTTPProviders implements ProviderClient {
             return { id: created.id, secret: created.secret };
         }
         if (!secret) throw new Error('A CircleCI webhook needs a signing secret');
-        const remote = await this.request('circleci', token, `/api/v2/project/${slug(project.metadata.slug ?? project.remoteId)}`);
+        const remote = await this.request('circleci', token, `/api/v2/project/${slug(project.metadata.slug ?? project.remoteId)}`).catch((error: unknown) => {
+            if (error instanceof ProviderError && error.status === 404) {
+                throw new ApiError(404, 'circleci_project_not_found', 'CircleCI could not find this project with the saved token. Refresh projects and check project access.');
+            }
+            throw error;
+        });
         if (typeof remote.id !== 'string') throw new ApiError(502, 'invalid_provider_response', 'CircleCI returned incomplete project information.');
         const created = await this.request('circleci', token, '/api/v2/webhook', 'POST', {
             name: 'runsnext', events: ['workflow-completed', 'job-completed'], url, 'verify-tls': true,

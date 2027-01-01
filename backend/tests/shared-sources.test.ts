@@ -345,6 +345,30 @@ describe('shared webhook sources', () => {
         expect((await db.query('SELECT id FROM builds')).rows).toHaveLength(2);
     });
 
+    it('in device mode records the first confirmed completion only for the account with access', async () => {
+        vi.stubEnv('RUNSNEXT_LEGACY_POLLING', 'device');
+        try {
+            const owner = await member(), denied = await member();
+            const providers = stub(token => token === denied.token ? 403 : 'ok');
+            const hooks = new Webhooks(db, providers, enqueue);
+            const source = (await hooks.setMode(owner.accountId, owner.projectId, 'webhook')).hooks[0]!.id;
+            await hooks.setMode(denied.accountId, denied.projectId, 'webhook');
+            // The owner closed the app before its first check. Both the event and the push must survive.
+            const event = circleEvent();
+            await hooks.receive(source, signed(source, event, await registeredSecret(providers)));
+            await processAll(hooks, event.id);
+            await processAll(hooks, event.id);
+            expect(await hooks.get(owner.accountId, owner.projectId)).toMatchObject({ mode: 'webhook', pending: false });
+            expect(await hooks.get(denied.accountId, denied.projectId)).toMatchObject({ mode: 'legacy', pending: true });
+            expect(await hooks.setMode(denied.accountId, denied.projectId, 'webhook')).toMatchObject({ mode: 'legacy', pending: true });
+            const joining = await member();
+            expect(await hooks.setMode(joining.accountId, joining.projectId, 'webhook')).toMatchObject({ mode: 'legacy', pending: true });
+            expect((await db.query('SELECT project_id,status FROM builds')).rows).toEqual([{ project_id: owner.projectId, status: 'success' }]);
+            expect((await db.query('SELECT account_id FROM events')).rows).toEqual([{ account_id: owner.accountId }]);
+            expect((await db.query('SELECT account_id FROM outbox')).rows).toEqual([{ account_id: owner.accountId }]);
+        } finally { vi.unstubAllEnvs(); }
+    });
+
     it('switches a second account at once when the source is already verified', async () => {
         const providers = stub(), first = await member(), second = await member();
         const { hooks } = await sharedCircleSource(providers, first);
@@ -427,6 +451,23 @@ describe('automatic CircleCI registration', () => {
         expect(providers.registerWebhook).toHaveBeenCalledTimes(1);
         // Once verified, the manual path keeps the secret to itself.
         expect(await hooks.configure(owner.accountId, owner.projectId, 'provider')).toMatchObject({ id: manual.id, secret: null, shared: true });
+    });
+
+    it.each(['lookup', 'creation'])('identifies the CircleCI %s that returned 404 without retrying setup', async stage => {
+        const owner = await member();
+        const fetcher = vi.fn(async (_input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+            if (stage === 'creation' && init?.method === 'GET') return Response.json({ id: randomUUID() });
+            return Response.json({ message: 'private provider details' }, { status: 404 });
+        });
+        const hooks = new Webhooks(db, new HTTPProviders(fetcher), enqueue);
+        const expected = stage === 'lookup' ? /could not find this project/ : /404 when creating the webhook/;
+        await expect(hooks.setMode(owner.accountId, owner.projectId, 'webhook')).rejects.toMatchObject({
+            code: 'webhook_setup_required', message: expect.stringMatching(expected),
+        });
+        const status = await hooks.get(owner.accountId, owner.projectId);
+        expect(status).toMatchObject({ mode: 'legacy', pending: false, hooks: [{ configured: false, setupError: expect.stringMatching(expected) }] });
+        expect(JSON.stringify(status)).not.toContain('private provider details');
+        expect(fetcher).toHaveBeenCalledTimes(stage === 'lookup' ? 1 : 2);
     });
 
     it('reports a provider outage as retryable and leaves nothing behind', async () => {

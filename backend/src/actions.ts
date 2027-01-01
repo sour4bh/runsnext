@@ -6,6 +6,7 @@ import { one } from './storage.js';
 import { hash } from './crypto.js';
 import { Connections, providerProject, type OwnedBuild, type OwnedProject } from './connections.js';
 import { livePayload } from './notifications.js';
+import { deviceOnly } from './polling.js';
 import { applyObservations, reconcileActions } from './observations.js';
 import type { ProviderAccess, ProviderClient, ProviderCommand } from './providers/contracts.js';
 import { activeStatuses, ApiError, ProviderError, providerName, terminal, type Build, type Connection, type Preferences, type Project, type ProviderBuild, type PushEnvironment, type WorkflowAction } from './types.js';
@@ -150,7 +151,7 @@ export class Actions {
             const updatedBuild = intent.kind !== 'deploy' && fresh
                 ? buildAfterAction(fresh, command, project, intent.owned.build.remote_id, now)
                 : undefined;
-            const needsDiscoveryPoll = kind === 'deploy' || kind === 'retry';
+            const needsDiscoveryPoll = !deviceOnly() && (kind === 'deploy' || kind === 'retry');
             const pushIds = await this.db.transaction(async tx => {
                 await tx.query("UPDATE actions SET status='succeeded',provider_response=$2 WHERE id=$1", [actionId, JSON.stringify(result)]);
                 if (needsDiscoveryPoll) {
