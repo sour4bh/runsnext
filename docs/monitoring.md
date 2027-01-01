@@ -18,6 +18,8 @@ Use this when the server cannot add the webhook, or when you prefer to manage it
 
 ### CircleCI
 
+For a project with an ID-based address, RunsNext reads the organization and project IDs from the CircleCI repository URL. CircleCI calls this address the [project slug](https://circleci.com/docs/guides/toolkit/how-to-find-ids/#find-a-project-slug). If an earlier version saved a Bitbucket address for this project, the next poll uses the IDs from the saved URL. **Refresh projects** saves the corrected address. The watch and its history stay in place.
+
 1. Create the CircleCI webhook endpoint in runsnext. In CircleCI **Project Settings → Webhooks**, enter that URL and signing secret and select **Workflow Completed** and **Job Completed**.
 2. Run a disposable workflow to completion. In runsnext confirm the last delivery and **Verified** status. A project that asked for webhooks switches to **Webhooks** when the delivery is verified; otherwise select **Use webhooks**. Run another workflow and check the resulting run, Activity entry, and alert.
 3. For a project with an approval gate, finish its preceding jobs and confirm runsnext sees the pending approval. Job completion prompts a read of that workflow. Approval timing depends on the provider's workflow state.
@@ -46,12 +48,18 @@ Moving a Vercel project to another team clears its webhook's signing secret. The
 
 Use **Manual refresh** if the project team cannot configure webhooks. **Refresh project** checks recent runs on demand. **Refresh projects** updates the provider catalog and can discover newly accessible projects. [Vercel webhook setup](https://vercel.com/docs/webhooks)
 
+## After a monitoring outage
+
+Compare each account's run history with CircleCI for the same period. Check each watch separately, even if two accounts use the same webhook. A poll reads up to five recent pipelines with workflows from the first page and up to four workflows per pipeline. It also checks up to 20 known active runs. **Refresh project** uses the same limits.
+
+The hourly task retries saved deliveries from the past 24 hours. It checks webhook projects with queued or running builds that have had no update for an hour. If RunsNext received no events for a completed workflow, this task can miss it. Record any gaps before switching monitoring modes. Check the next alert on a device. A completed push queue entry alone cannot confirm receipt.
+
 ## Staging and cutover
 
 1. Deploy the backend in an isolated Vercel environment with a separate Neon database or branch. Confirm the database endpoint is isolated before running `npm run migrate` in `backend/` using that environment's credentials. Set staging session and encryption keys. Configure an appropriate webhook ingress and Apple/APNs credentials for signed device checks.
 2. Test signed deliveries, duplicates, out-of-order deliveries, wrong-project rejection, secret replacement, queue interruption, and push retry. Check that the current iPhone build still reads and updates the existing `/v1` resources. Run the checks first on disposable CircleCI and Vercel projects.
 3. Stage signed builds with the same Apple account on both platforms. Edit the watchlist from each device, test production push and run deep links, then run the [release checks](testflight.md).
-4. After deploying the migration to production, wait at least one hour for older polling messages to expire. Then migrate each real watched project to verified Webhooks or an explicitly chosen Manual refresh; **Switch all projects to webhooks** does this for an account in one step. Use the cron-authorized `GET /api/cron?check=cutover` readiness response. Require `ready: true` with both `legacy` and `unverified` at zero. `pending` counts the legacy projects still waiting for their first verified delivery.
+4. After deploying the migration to production, wait at least one hour for older polling messages to expire. Use **Switch all projects to webhooks** in each account. Check each result. Keep polling until a verified delivery arrives or the owner explicitly chooses **Manual refresh**. The first verified completion switches a waiting watch. Use a second completion to check the run, Activity entry and alert. The cron-authorized `GET /api/cron?check=cutover` checks all accounts. Require `ready: true` with both `legacy` and `unverified` at zero. `pending` counts the polling watches that still need their first verified delivery.
 5. Set production `RUNSNEXT_LEGACY_POLLING=0`, deploy, and check the readiness response again. Remove the minute `/api/cron` entry from `backend/vercel.json` and deploy. Hourly recovery republishes stranded deliveries and pushes. Daily retention deletes bounded batches. Keep the old dispatcher and worker available during the rollback window.
 6. Verify Neon enters Idle during a quiet period. Collect before/after compute time, database writes, and alert latency over a full day, then distribute the internal TestFlight builds.
 

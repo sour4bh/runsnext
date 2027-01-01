@@ -2,6 +2,7 @@ import { createHmac } from 'node:crypto';
 import { z } from 'zod';
 import { safeEqual } from './crypto.js';
 import { circleProjectMatches, normalizeCircleSlug } from './providers/contracts.js';
+import { storedCircleSlug, type StoredProjectRef } from './providers/circle-projects.js';
 import { ApiError, type Connection, type Project, type Provider, type ProviderBuild, type Status } from './types.js';
 
 export type HookKind = 'provider' | 'circleci-signal';
@@ -9,8 +10,8 @@ export type HookKind = 'provider' | 'circleci-signal';
 export interface SourceScope { provider: Provider; kind: HookKind; remote_key: string }
 
 // One source per remote project: the normalized slug for CircleCI, the globally unique project id for Vercel.
-export function webhookSourceKey(provider: Provider, project: Pick<Project, 'remote_id' | 'metadata'>) {
-    return provider === 'circleci' ? normalizeCircleSlug(project.metadata.slug ?? project.remote_id) : project.remote_id;
+export function webhookSourceKey(provider: Provider, project: StoredProjectRef) {
+    return provider === 'circleci' ? normalizeCircleSlug(storedCircleSlug(project)) : project.remote_id;
 }
 export type HookEvent = {
     id: string;
@@ -63,11 +64,11 @@ export function validSignature(headers: Headers, raw: Uint8Array, secret: string
 }
 
 function projectMismatch(): never { throw new ApiError(403, 'wrong_webhook_project', 'The event belongs to a different provider project.'); }
-type ScopedProject = Pick<Project, 'id' | 'name' | 'remote_id' | 'metadata'>;
+type ScopedProject = StoredProjectRef & Pick<Project, 'id' | 'name'>;
 const circleWorkflowUrl = (projectSlug: string, pipelineNumber: number, workflowId: string) =>
     `https://app.circleci.com/pipelines/${projectSlug.split('/').map(encodeURIComponent).join('/')}/${pipelineNumber}/workflows/${workflowId}`;
 export function hookProjectMatches(provider: Connection['provider'], project: ScopedProject, scope: string | null) {
-    return provider === 'circleci' ? circleProjectMatches(scope, project.metadata.slug ?? project.remote_id) : scope === (project.metadata.teamId ?? null);
+    return provider === 'circleci' ? circleProjectMatches(scope, storedCircleSlug(project)) : scope === (project.metadata.teamId ?? null);
 }
 function asText(value: unknown) { return typeof value === 'string' && value.length > 0 && value.length <= 512 ? value : undefined; }
 function providerLink(value: string | undefined) {
@@ -81,7 +82,7 @@ function providerLink(value: string | undefined) {
 // A payload build names no runsnext project. Bind it to each subscribing project before applying it.
 export function bindBuild(build: ProviderBuild, project: ScopedProject): ProviderBuild {
     const url = build.provider === 'circleci' && build.buildNumber !== undefined
-        ? circleWorkflowUrl(project.metadata.slug ?? project.remote_id, build.buildNumber, build.remoteId) : build.url;
+        ? circleWorkflowUrl(storedCircleSlug(project), build.buildNumber, build.remoteId) : build.url;
     return { ...build, projectId: project.id, projectName: project.name, url };
 }
 

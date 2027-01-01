@@ -2,6 +2,7 @@ import type { Job, Provider, ProviderBuild, Status, WorkflowAction } from './typ
 import { activeStatuses, ApiError, ProviderError, terminal } from './types.js';
 import type { ProviderAccess, ProviderClient, ProviderCommand, ProviderProject, RegisteredWebhook, RemoteProject, WebhookTarget } from './providers/contracts.js';
 import { circleProjectMatches } from './providers/contracts.js';
+import { circleProjects } from './providers/circle-projects.js';
 
 type Json = Record<string, any>;
 export function normalizeStatus(value: string): Status {
@@ -96,9 +97,7 @@ export class HTTPProviders implements ProviderClient {
     }
     async projects({ provider, token, scopeId }: ProviderAccess): Promise<RemoteProject[]> {
         if (provider === 'circleci') {
-            const projects = await this.request('circleci', token, '/api/v1.1/projects') as Json[];
-            return projects.map(project => ({ remoteId: `${project.vcs_type}/${project.username}/${project.reponame}`,
-                name: project.reponame, repository: project.vcs_url, metadata: { slug: `${project.vcs_type === 'github' ? 'gh' : 'bb'}/${project.username}/${project.reponame}` } }));
+            return circleProjects(await this.request('circleci', token, '/api/v1.1/projects'));
         }
         let scopes: (string | undefined)[] = scopeId ? [scopeId] : [undefined];
         if (!scopeId) {

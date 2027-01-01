@@ -7,6 +7,7 @@ import { sealProviderCredential } from '../src/connections.js';
 import { encrypt } from '../src/crypto.js';
 import { RetryWork, runEventJob, type WorkKind } from '../src/jobs.js';
 import { migrations } from '../src/migrations.js';
+import { HTTPProviders } from '../src/providers.js';
 import type { ProviderClient, ProviderProject } from '../src/providers/contracts.js';
 import { one, type Database } from '../src/storage.js';
 import { ProviderError, type Provider, type ProviderBuild } from '../src/types.js';
@@ -123,6 +124,65 @@ async function sharedCircleSource(providers: ProviderClient, ...members: Awaited
 }
 
 describe('shared webhook sources', () => {
+    it('uses CircleCI IDs for app projects while retaining the catalog identity and GitHub and Bitbucket paths', async () => {
+        const ids = `${randomUUID()}/${randomUUID()}`;
+        const project = { username: 'Team', reponame: 'App' };
+        const http = new HTTPProviders(async () => Response.json([
+            { ...project, vcs_type: 'github' },
+            { ...project, vcs_type: 'bitbucket' },
+            { ...project, vcs_type: 'circleci', vcs_url: `//circleci.com/${ids}` },
+        ]));
+        const catalog = await http.projects({ provider: 'circleci', token: 'test' });
+        expect(catalog.map(p => [p.remoteId, p.metadata.slug])).toEqual([
+            ['github/Team/App', 'gh/Team/App'],
+            ['bitbucket/Team/App', 'bb/Team/App'],
+            ['circleci/Team/App', `circleci/${ids}`],
+        ]);
+    });
+
+    it.each([
+        `//circleci.com/${randomUUID()}`,
+        '//circleci.com/Team/App',
+        `https://example.org/${randomUUID()}/${randomUUID()}`,
+    ])('rejects an invalid CircleCI app address %s', async address => {
+        const http = new HTTPProviders(async () => Response.json([
+            { vcs_type: 'circleci', username: 'Team', reponame: 'App', vcs_url: address },
+        ]));
+        await expect(http.projects({ provider: 'circleci', token: 'test' })).rejects.toMatchObject({ code: 'invalid_provider_response' });
+    });
+
+    it('polls a saved CircleCI app watch and switches only after a verified completion without rediscovery', async () => {
+        const ids = `${randomUUID()}/${randomUUID()}`, slug = `circleci/${ids}`;
+        const owner = await member('circleci', { remoteId: 'circleci/Team/App', slug: 'bb/Team/App' });
+        await db.query('UPDATE projects SET repository=$2, failure_count=3 WHERE id=$1', [owner.projectId, `//circleci.com/${ids}`]);
+        const http = new HTTPProviders(async url => {
+            expect(String(url)).toBe(`https://circleci.com/api/v2/project/${slug}/pipeline`);
+            return Response.json({ items: [] });
+        });
+        await pollProject(db, http, owner.projectId);
+        expect(await one(db, 'SELECT failure_count,baseline_at IS NOT NULL AS started FROM projects WHERE id=$1', [owner.projectId]))
+            .toEqual({ failure_count: 0, started: true });
+        const providers = stub(), hooks = new Webhooks(db, providers, enqueue);
+        const waiting = await hooks.setMode(owner.accountId, owner.projectId, 'webhook');
+        expect(waiting).toMatchObject({ mode: 'legacy', pending: true });
+        expect(providers.registerWebhook).toHaveBeenCalledWith(expect.objectContaining({ metadata: { slug } }), expect.anything(), expect.anything());
+        const source = waiting.hooks[0]!.id, secret = await registeredSecret(providers);
+        const wrong = circleEvent(undefined, undefined, 'bb/Team/App');
+        await expect(hooks.receive(source, signed(source, wrong, secret))).rejects.toMatchObject({ code: 'wrong_webhook_project' });
+        const completeWorkflow = async () => {
+            const event = circleEvent(undefined, timestamp(1000), slug);
+            await hooks.receive(source, signed(source, event, secret));
+            await processAll(hooks, event.id);
+            return event.workflow.id;
+        };
+        await completeWorkflow();
+        expect(await cutoverReadiness(db)).toMatchObject({ ready: true, legacy: 0, pending: 0, unverified: 0 });
+        const workflow = await completeWorkflow();
+        const builds = await db.query("SELECT data->>'url' AS url FROM builds WHERE project_id=$1", [owner.projectId]);
+        expect(builds.rows).toEqual([{ url: `https://app.circleci.com/pipelines/${slug}/16/workflows/${workflow}` }]);
+        expect((await db.query('SELECT id FROM outbox WHERE account_id=$1', [owner.accountId])).rows).toHaveLength(1);
+    });
+
     it('derives one source key per remote project', () => {
         const circle = (remote_id: string, slug?: string) => webhookSourceKey('circleci', { remote_id, metadata: slug ? { slug } : {} });
         expect(circle('github/FnTune/App')).toBe('gh/fntune/app');
@@ -436,7 +496,7 @@ describe('automatic CircleCI registration', () => {
             if (init?.method === 'POST') return Response.json({ id: 'webhook-uuid', signing_secret: '********' }, { status: 201 });
             return Response.json({ message: 'ok' });
         });
-        const http = new (await import('../src/providers.js')).HTTPProviders(fetcher);
+        const http = new HTTPProviders(fetcher);
         const project = { id: 'p-1', remoteId: 'github/fntune/app', name: 'app', metadata: { slug: 'gh/fntune/app' } };
         const access = { provider: 'circleci' as const, token: 'circle-token' };
         expect(await http.registerWebhook(project, { url: 'https://runsnext.example/v1/webhooks/s-1', secret: 'shh' }, access)).toEqual({ id: 'webhook-uuid' });
@@ -500,7 +560,7 @@ describe('automatic Vercel registration', () => {
             calls.push({ method: init?.method ?? 'GET', url: `${url}`, body: init?.body ? JSON.parse(`${init.body}`) : undefined });
             return init?.method === 'POST' ? Response.json({ id: 'hook_1', secret: 'issued', projectIds: ['prj_run'] }) : new Response(null, { status: 204 });
         });
-        const http = new (await import('../src/providers.js')).HTTPProviders(fetcher);
+        const http = new HTTPProviders(fetcher);
         const project = { id: 'p-1', remoteId: 'prj_run', name: 'app', metadata: { teamId: 'team_run' } };
         const access = { provider: 'vercel' as const, token: 'vercel-token' };
         expect(await http.registerWebhook(project, { url: 'https://runsnext.example/v1/webhooks/s-1' }, access)).toEqual({ id: 'hook_1', secret: 'issued' });
