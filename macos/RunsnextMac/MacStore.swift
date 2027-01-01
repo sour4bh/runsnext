@@ -153,6 +153,7 @@ final class MacStore {
     private let activityRead = AsyncReload<ActivityResponse>()
     private let detailRead = AsyncReload<BuildDetail>()
     private let monitoringRead = AsyncReload<ProjectMonitoring>()
+    private let deviceChecks = DeviceCheckScheduler()
 
     var loadingWorkspace: Bool { workspaceRead.isLoading }
     var loadingActivity: Bool { activityRead.isLoading }
@@ -178,6 +179,7 @@ final class MacStore {
         self.windowVisible = windowVisible
         if isWorkspaceVisible != windowVisible { isWorkspaceVisible = windowVisible }
         self.popoverVisible = popoverVisible
+        syncDeviceChecks()
         guard windowVisible || popoverVisible else {
             if !backgroundSyncActive { cancelWorkspaceRead() }
             cancelLivePolling()
@@ -908,6 +910,22 @@ final class MacStore {
         pendingActionID = nil
         submittingBuildID = nil
         clearActionMessage()
+        syncDeviceChecks()
+    }
+
+    /// Device checks run while the window or the popover is open, for a signed-in account whose server
+    /// leaves scheduled checks to the app. A changed result reloads the workspace.
+    private func syncDeviceChecks() {
+        var active = canRead && workspace?.allowsDeviceChecks == true
+        #if DEBUG
+        if demoDataScenario != nil { active = false }
+        #endif
+        deviceChecks.update(account: accountSession?.id, active: active) { [weak self] in
+            guard let self else { return false }
+            return try await self.api.checkMonitoring(workspaceETag: self.etag)
+        } changed: { [weak self] in
+            await self?.refreshAfterChange()
+        }
     }
 
     private func cancelWorkspaceRead() {
@@ -969,6 +987,7 @@ final class MacStore {
         attention = Array(next.attentionRuns.prefix(6))
         recent = Array(next.recentRuns.prefix(6))
         reconcileLiveRuns(with: builds)
+        syncDeviceChecks()
         presentationDidChange?(next)
     }
 }

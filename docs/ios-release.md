@@ -1,6 +1,6 @@
 # iPhone beta and release
 
-The iPhone app targets iOS 26 and later. The native iPhone and Mac apps share a runsnext account, watchlist, and server-side provider connections. The first release is a free TestFlight beta with a default limit of ten watched projects per account. See [TestFlight updates](testflight.md) for internal tester setup and the local archive/upload helper; access is by internal invitation, not a public beta link.
+The iPhone app targets iOS 26 and later. The native iPhone and Mac apps share a runsnext account, watchlist, and server-side provider connections. The iPhone app is free on the [App Store](https://apps.apple.com/in/app/runsnext/id6840628596), with a default limit of ten watched projects per account. Check beta availability through the [public TestFlight link](https://testflight.apple.com/join/28F4VCQ4). See [TestFlight updates](testflight.md) for internal tester setup and the local archive/upload helper. The helper uploads internal-only builds by default.
 
 ## Local development
 

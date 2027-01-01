@@ -47,4 +47,17 @@ extension AppStore {
         await reloadSettings()
         return results
     }
+
+    /// Device checks run while the app is in view, for a signed-in account whose server leaves
+    /// scheduled checks to the app. A changed result reloads the workspace.
+    func syncDeviceChecks() {
+        let active = isSignedIn && isSceneActive && !configuration.isDemo
+            && DeviceChecks.allowed(devicePolling: devicePolling, projects: projects, connections: connections)
+        deviceChecks.update(account: accountEpoch, active: active) { [weak self] in
+            guard let self else { return false }
+            return try await self.api.checkMonitoring(workspaceETag: self.workspaceETag)
+        } changed: { [weak self] in
+            await self?.reloadDashboard()
+        }
+    }
 }

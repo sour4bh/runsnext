@@ -241,6 +241,25 @@ final class MockURLProtocol: URLProtocol {
     override func stopLoading() {}
 }
 
+extension URLRequest {
+    /// URLProtocol receives the body as a stream, not as `httpBody`.
+    func bodyData() throws -> Data {
+        if let body = httpBody { return body }
+        let stream = try XCTUnwrap(httpBodyStream)
+        stream.open()
+        defer { stream.close() }
+        var body = Data()
+        var buffer = [UInt8](repeating: 0, count: 1024)
+        while stream.hasBytesAvailable {
+            let count = stream.read(&buffer, maxLength: buffer.count)
+            guard count >= 0 else { throw try XCTUnwrap(stream.streamError) }
+            if count == 0 { break }
+            body.append(contentsOf: buffer.prefix(count))
+        }
+        return body
+    }
+}
+
 final class APIClientTests: XCTestCase {
     private func makeClient(handler: @escaping (URLRequest) throws -> (Int, Data)) -> (APIClient, InMemorySessionVault) {
         MockURLProtocol.lock.lock()

@@ -860,6 +860,26 @@ describe('actions and widget scopes', () => {
         expect(detail).toHaveBeenCalledTimes(1);
         expect(providers.action).toHaveBeenCalledTimes(1);
     });
+    it('lets the app resolve a deployment without scheduling provider jobs in device mode', async () => {
+        const owner = await account(), { project } = await seed(owner.id);
+        await observe(project.id, [build(project.id, 'success')]);
+        vi.stubEnv('RUNSNEXT_LEGACY_POLLING', 'device');
+        try {
+            const enqueue = vi.fn(async () => {});
+            const app = createApp({ db, enqueue, providers: { ...providers,
+                action: async () => ({ id: randomUUID(), number: 77, state: 'created' }),
+                pipelineWorkflows: async () => [build(project.id, 'running', randomUUID())],
+            } });
+            const response = await request(app, owner.accessToken, `/v1/projects/${project.id}/deploy`, 'POST',
+                { branch: 'feat/live-deploy', environment: 'devnet' }, { 'Idempotency-Key': 'deploy-from-device' });
+            expect(response.status).toBe(202);
+            expect(enqueue).not.toHaveBeenCalled();
+            const action = await response.json();
+            const live = await request(app, owner.accessToken, `/v1/actions/${action.id}/live`);
+            expect(await live.json()).toMatchObject({ status: 'ready', build: { status: 'running' } });
+        } finally { vi.unstubAllEnvs(); }
+    });
+
     it('resolves a deployed pipeline via /v1/actions/:id/live, schedules sync_until polls, and syncs live detail reads back to builds', async () => {
         const owner = await account(), { project } = await seed(owner.id);
         await observe(project.id, [build(project.id, 'success')]);

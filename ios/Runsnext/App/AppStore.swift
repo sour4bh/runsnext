@@ -22,6 +22,8 @@ final class AppStore {
     #endif
     var projects: [ProjectSummary] = []
     var armedBuildIDs: Set<String> = []
+    /// Whether the server leaves scheduled checks to the open app. See `DeviceChecks`.
+    var devicePolling: Bool?
     var liveRuns: [LiveRun] = []
     var preferences = NotificationPreferences()
     var watchLimit = WatchlistPolicy.defaultLimit
@@ -50,6 +52,7 @@ final class AppStore {
     var isSceneActive = false
     var registeredDeviceToken: String?
     let deviceRegistration = AsyncReload<EmptyResponse>()
+    let deviceChecks = DeviceCheckScheduler()
     var installation = InstallationState()
     var didResolveSetup = false
     var setupAccountID: String?
@@ -134,6 +137,7 @@ final class AppStore {
             activation?.cancel()
             activation = nil
             cancelLivePolling()
+            syncDeviceChecks()
             return
         }
         if !configuration.isDemo { Task { await updates.check() } }
@@ -245,6 +249,7 @@ final class AppStore {
         activity = []
         projects = []
         armedBuildIDs = []
+        devicePolling = nil
         connections = []
         preferences = .init()
         watchLimit = WatchlistPolicy.defaultLimit
@@ -260,6 +265,7 @@ final class AppStore {
         updatedAt = nil
         nextActivityCursor = nil
         isOffline = false
+        syncDeviceChecks()
         cache?.clear()
         cache = nil
         WidgetCredentialStore.clear()

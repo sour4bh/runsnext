@@ -1,6 +1,7 @@
-import type { Database } from './storage.js';
+import { historyRetentionDays, type Database } from './storage.js';
 import type { ProviderClient } from './providers/contracts.js';
-import { legacyPollingEnabled, pollProject } from './monitor.js';
+import { pollProject } from './monitor.js';
+import { deviceOnly, pollingPolicy } from './polling.js';
 import { deliverPush, readyPushes } from './notifications.js';
 import { expireInterruptedActions } from './actions.js';
 import { resolveAppVersions } from './app-versions.js';
@@ -43,7 +44,7 @@ export async function runPushJob(db: Database, pushId: string, send: PushSender)
 }
 
 export async function dispatch(db: Database, enqueue: Enqueue) {
-    if (!legacyPollingEnabled()) return { projects: 0, notifications: 0 };
+    if (!pollingPolicy().server) return { projects: 0, notifications: 0 };
     const minute = Math.floor(Date.now() / 60000);
     const projects = await db.query<{ id: string }>(`SELECT p.id FROM projects p JOIN connections c ON c.id=p.connection_id
         WHERE p.watched AND p.monitoring_mode='legacy' AND NOT c.needs_reconnect AND p.next_poll_at<=now()
@@ -61,7 +62,7 @@ export async function recover(db: Database, enqueue: Enqueue) {
     for (const event of events.rows) await enqueue('event', event.id, `recover:event:${event.id}:${bucket}`);
     // A webhook project hears about a run only through its events. One that was lost, or that switched the
     // project to webhooks and so was not applied, would leave the run active for good. Read those projects again.
-    const projects = await db.query<{ id: string }>(`UPDATE projects p SET sync_until=GREATEST(COALESCE(p.sync_until,now()),now()+interval '10 minutes')
+    const projects = deviceOnly() ? { rows: [] } : await db.query<{ id: string }>(`UPDATE projects p SET sync_until=GREATEST(COALESCE(p.sync_until,now()),now()+interval '10 minutes')
         FROM connections c WHERE c.id=p.connection_id AND p.watched AND p.monitoring_mode='webhook' AND NOT c.needs_reconnect
         AND EXISTS(SELECT 1 FROM builds b WHERE b.project_id=p.id AND b.status IN ('queued','running') AND b.observed_at<now()-interval '1 hour')
         RETURNING p.id`);
@@ -74,7 +75,7 @@ export async function recover(db: Database, enqueue: Enqueue) {
 
 export async function retainRecentHistory(db: Database) {
     // One bounded batch per table; another scheduled run handles any backlog.
-    const expiry = "now()-interval '30 days'";
+    const expiry = `now()-interval '${historyRetentionDays} days'`;
     const tables = [
         ['outbox', 'created_at', `created_at<${expiry}`],
         ['events', 'occurred_at', `occurred_at<${expiry}`],

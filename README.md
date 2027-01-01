@@ -95,13 +95,13 @@ Once the service is configured:
 3. **Set up notifications** now or later. Settings shows provider connection health and flags accounts that need reconnecting.
 4. **Follow your releases** from Projects, Activity, widgets, or a running build’s Live Activity.
 
-The backend handles monitoring while the apps are closed and sends updates through APNs. Account sessions live in each device's Keychain. iPhone widgets show the last saved account snapshot and its update time.
+With [verified webhooks](docs/monitoring.md), the backend sends alerts through APNs even when both apps are closed. In device mode, the app checks other watched projects when you open it and every 15 minutes while it is visible. Manual projects update only on request. Account sessions live in each device's Keychain. iPhone widgets show the last saved account snapshot and its update time.
 
-## Try the preview
+## Install and test runsnext
 
-**This is a developer preview.** The fntune backend is deployed with Apple sign-in and separate Sandbox and Production APNs credentials. Physical-iPhone testing verified sign-in, registration, and real CircleCI builds. An internal TestFlight notification was also confirmed on the iPhone and opened the matching run details. Each verification is a point-in-time check; APNs acceptance alone does not establish delivery.
+The fntune backend is deployed with Apple sign-in and separate Sandbox and Production APNs credentials. Physical-iPhone testing verified sign-in, registration, and real CircleCI builds. An internal TestFlight notification was also confirmed on the iPhone and opened the matching run details. Each verification is a point-in-time check; APNs acceptance alone does not establish delivery.
 
-TestFlight builds are available to invited testers; a public beta is not available yet. The [TestFlight guide](docs/testflight.md) covers installation, automatic updates, and uploading future builds without connecting an iPhone. Run the native interface locally with demo data, or configure your own backend.
+Install the iPhone app for free from the [App Store](https://apps.apple.com/in/app/runsnext/id6840628596). It requires iOS 26 or later. To check beta availability, open the [public TestFlight link](https://testflight.apple.com/join/28F4VCQ4). The [TestFlight guide](docs/testflight.md) covers beta installation, automatic updates, and the maintainers' script that uploads builds without connecting an iPhone. Run the native interface locally with demo data, or configure your own backend.
 
 With **Xcode 26+**, an **iOS 26+ Simulator**, and **XcodeGen** installed:
 

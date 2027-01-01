@@ -609,7 +609,7 @@
       },
       "put": {
         "summary": "Choose a monitoring mode for an owned project",
-        "description": "webhook switches at once when the project's shared source is verified. Otherwise the server registers the provider webhook with this account's saved token and answers with pending: true; polling continues until the first verified delivery switches the project. legacy and manual remove the project's subscriptions; the last subscriber's departure removes a webhook runsnext registered.",
+        "description": "With device checks enabled, each project waits for a delivery confirmed by that account. Older configurations switch immediately when the shared source is verified. The server registers a new webhook with the saved token when necessary. Modes legacy and manual remove subscriptions.",
         "requestBody": {
           "required": true,
           "content": { "application/json": { "schema": {
@@ -648,6 +648,29 @@
                 { "$ref": "#/components/schemas/HookStatus" },
                 { "type": "object", "required": ["secret"], "properties": { "secret": { "type": ["string", "null"] }, "shared": { "type": "boolean" } } }
               ]
+            } } }
+          },
+          "429": { "$ref": "#/components/responses/RateLimited" },
+          "default": { "description": "Error", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
+        }
+      }
+    },
+    "/v1/monitoring/check": {
+      "post": {
+        "summary": "Check the signed-in account's due fallback watches from a visible app",
+        "description": "Skips manual, webhook, unwatched, busy and disconnected projects. A server without device checks only compares the workspace revision. No project IDs or provider credentials are accepted.",
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": {
+            "type": "object", "additionalProperties": false,
+            "properties": { "workspaceETag": { "type": "string", "maxLength": 256, "description": "ETag of the device's saved workspace." } }
+          } } }
+        },
+        "responses": {
+          "200": {
+            "description": "Reload the workspace if the tag is absent or differs from the current revision.",
+            "content": { "application/json": { "schema": {
+              "type": "object", "properties": { "changed": { "type": "boolean" } }, "required": ["changed"]
             } } }
           },
           "429": { "$ref": "#/components/responses/RateLimited" },
@@ -1795,6 +1818,7 @@
           },
           "preferences": { "$ref": "#/components/schemas/Preferences" },
           "armedBuildIds": { "type": "array", "items": { "type": "string", "format": "uuid" } },
+          "devicePolling": { "type": "boolean", "description": "Only true permits a visible app to check watched projects with monitoringMode legacy." },
           "watchLimit": { "type": "integer", "minimum": 1 },
           "repositories": {
             "$ref": "#/components/schemas/Repositories",

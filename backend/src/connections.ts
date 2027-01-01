@@ -5,6 +5,7 @@ import { one } from './storage.js';
 import { decrypt, encrypt } from './crypto.js';
 import type { ProviderAccess, ProviderClient, ProviderProject } from './providers/contracts.js';
 import { projectMetadata } from './providers/circle-projects.js';
+import { fallbackMonitoring } from './polling.js';
 import { ApiError, ProviderError, type Connection, type FollowMode, type Project, type Provider, type StoredBuild } from './types.js';
 
 const uuid = z.string().uuid();
@@ -66,7 +67,7 @@ export class Connections {
                 WHERE id=$1 AND account_id=$2 RETURNING *`,
                 [connection.id, accountId, label, sealProviderCredential(token, accountId, connection.id)]);
             if (!updated) throw new ApiError(404, 'not_found', 'Connection not found.');
-            await tx.query('UPDATE projects SET next_poll_at=now(),failure_count=0,last_error=NULL WHERE connection_id=$1 AND watched', [connection.id]);
+            await tx.query('UPDATE projects SET next_poll_at=now(),device_checked_at=NULL,failure_count=0,last_error=NULL WHERE connection_id=$1 AND watched', [connection.id]);
             return updated;
         });
         return connectionJSON(replacement);
@@ -124,7 +125,7 @@ export class Connections {
                     baseline_at=CASE WHEN $2 AND monitoring_mode='webhook' THEN now() ELSE NULL END,
                     monitoring_since=now(),next_poll_at=now(),lease_id=NULL,lease_until=NULL,
                     monitoring_mode=CASE WHEN $2 AND $3 AND monitoring_mode='legacy' THEN 'manual' ELSE monitoring_mode END
-                    WHERE id=$1`, [project.id, nextWatched, process.env.RUNSNEXT_LEGACY_POLLING === '0', nextFollowMode]);
+                    WHERE id=$1`, [project.id, nextWatched, fallbackMonitoring() === 'manual', nextFollowMode]);
                 if (!nextWatched) {
                     await tx.query('DELETE FROM auto_approvals WHERE project_id=$1', [project.id]);
                     await tx.query('DELETE FROM live_activities WHERE build_id IN (SELECT id FROM builds WHERE project_id=$1)', [project.id]);

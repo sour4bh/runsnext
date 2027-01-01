@@ -1,6 +1,6 @@
 import { createHmac, randomUUID } from 'node:crypto';
 import { PGlite } from '@electric-sql/pglite';
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createApp } from '../src/app.js';
 import { authenticate, login } from '../src/auth.js';
 import { sealProviderCredential } from '../src/connections.js';
@@ -10,7 +10,8 @@ import { pollProject } from '../src/monitor.js';
 import { HTTPProviders, normalizeStatus } from '../src/providers.js';
 import type { ProviderClient, ProviderProject } from '../src/providers/contracts.js';
 import { one, type Database } from '../src/storage.js';
-import { ApiError, type Build, type Provider, type ProviderBuild } from '../src/types.js';
+import { workspace } from '../src/workspace.js';
+import { ApiError, ProviderError, type Build, type Provider, type ProviderBuild } from '../src/types.js';
 import { cutoverReadiness, Webhooks } from '../src/webhooks.js';
 
 let pg: PGlite;
@@ -324,5 +325,101 @@ describe('provider-event monitoring', () => {
             expect(idle.query).not.toHaveBeenCalled();
             await expect(hooks.setMode(owner.accountId, owner.projectId, 'legacy')).rejects.toBeInstanceOf(ApiError);
         } finally { vi.unstubAllEnvs(); }
+    });
+});
+
+describe('app-initiated monitoring', () => {
+    afterEach(() => vi.unstubAllEnvs());
+
+    function check(client: ProviderClient, accessToken?: string, body: Record<string, unknown> = {}) {
+        const app = createApp({ db, providers: client, enqueue });
+        return app.request('/v1/monitoring/check', { method: 'POST', body: JSON.stringify(body),
+            headers: accessToken ? { Authorization: `Bearer ${accessToken}` } : {} });
+    }
+
+    it('requires a signed-in session and a server that enabled app checks', async () => {
+        const owner = await seed();
+        const before = await workspace(db, owner.accountId);
+        expect(before.data?.devicePolling).toBe(false);
+        expect((await check(provider)).status).toBe(401);
+        expect(await (await check(provider, owner.accessToken, { workspaceETag: before.etag })).json()).toEqual({ changed: false });
+        vi.stubEnv('RUNSNEXT_LEGACY_POLLING', 'device');
+        expect((await workspace(db, owner.accountId, before.etag)).data?.devicePolling).toBe(true);
+        expect((await check(provider, owner.accessToken, { accountId: randomUUID() })).status).toBe(400);
+        expect(provider.builds).not.toHaveBeenCalled();
+    });
+
+    it('checks only due fallback watches of this account and skips overlapping checks', async () => {
+        vi.stubEnv('RUNSNEXT_LEGACY_POLLING', 'device');
+        const owner = await seed(), other = await seed();
+        const extra = async (mode: string, watched = true) => {
+            const id = randomUUID();
+            await db.query(`INSERT INTO projects(id,connection_id,name,remote_id,watched,monitoring_mode)
+                VALUES($1::uuid,$2,'Extra',$1::uuid::text,$3,$4)`, [id, owner.connectionId, watched, mode]);
+            return id;
+        };
+        await extra('webhook');
+        await extra('manual');
+        await extra('legacy', false);
+        await db.query("UPDATE projects SET next_poll_at=now()+interval '10 minutes' WHERE id=$1", [await extra('legacy')]);
+        await db.query("UPDATE projects SET lease_until=now()+interval '1 minute' WHERE id=$1", [await extra('legacy')]);
+        const sample = await readable(randomUUID(), { id: owner.projectId, remoteId: circleSlug, name: 'App', metadata: { slug: circleSlug } });
+        const builds = vi.fn(async () => [sample]);
+        const client = { ...provider, builds };
+        const { etag: workspaceETag } = await workspace(db, owner.accountId);
+        const response = await check(client, owner.accessToken, { workspaceETag });
+        expect(await response.json()).toEqual({ changed: true });
+        // Another device missed the change. It still needs the new workspace even though no check is due.
+        expect(await (await check(client, owner.accessToken, { workspaceETag })).json()).toEqual({ changed: true });
+        const current = await workspace(db, owner.accountId);
+        expect(await (await check(client, owner.accessToken, { workspaceETag: current.etag })).json()).toEqual({ changed: false });
+        expect(await (await check(client, owner.accessToken, { workspaceETag: `W/${current.etag}` })).json()).toEqual({ changed: false });
+        expect(builds).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: owner.projectId }), expect.anything());
+        expect(enqueue).not.toHaveBeenCalled();
+        await db.query('UPDATE connections SET needs_reconnect=true WHERE id=$1', [other.connectionId]);
+        await check(client, other.accessToken);
+        expect(builds).toHaveBeenCalledTimes(1);
+        await db.query("UPDATE projects SET next_poll_at=now(),baseline_at=now()-interval '1 hour' WHERE id=$1", [owner.projectId]);
+        builds.mockResolvedValueOnce([{ ...sample, remoteId: randomUUID(), status: 'failed', finishedAt: timestamp() }]);
+        expect(await (await check(client, owner.accessToken, { workspaceETag: current.etag })).json()).toEqual({ changed: true });
+        expect(enqueue).toHaveBeenCalledExactlyOnceWith('push', expect.any(String), expect.any(String));
+        await db.query('UPDATE projects SET next_poll_at=now() WHERE id=$1', [owner.projectId]);
+        const latest = await workspace(db, owner.accountId);
+        expect(await (await check(client, owner.accessToken, { workspaceETag: latest.etag })).json()).toEqual({ changed: false });
+        expect(enqueue).toHaveBeenCalledTimes(1);
+    });
+
+    it('keeps the minute schedule until a real app check succeeds and rejects stale evidence', async () => {
+        const owner = await seed();
+        vi.stubEnv('RUNSNEXT_LEGACY_POLLING', 'transition');
+        expect(await dispatch(db, enqueue)).toMatchObject({ projects: 1 });
+        await pollProject(db, provider, owner.projectId);
+        expect(await cutoverReadiness(db)).toMatchObject({ deviceReady: false, deviceVerified: 0 });
+        await check(provider, owner.accessToken);
+        expect(await cutoverReadiness(db)).toMatchObject({ deviceReady: true, deviceVerified: 1, ready: false });
+        const hooks = new Webhooks(db, provider);
+        await hooks.setMode(owner.accountId, owner.projectId, 'manual');
+        await hooks.setMode(owner.accountId, owner.projectId, 'legacy');
+        expect(await cutoverReadiness(db)).toMatchObject({ deviceReady: false });
+        const failing = vi.fn(async () => { throw new ProviderError(429, 600); });
+        await check({ ...provider, builds: failing }, owner.accessToken);
+        await check({ ...provider, builds: failing }, owner.accessToken);
+        expect(failing).toHaveBeenCalledTimes(1);
+        expect(await cutoverReadiness(db)).toMatchObject({ deviceReady: false, deviceVerified: 0 });
+    });
+
+    it('does not schedule provider reads or honor old minute jobs in device mode', async () => {
+        const owner = await seed();
+        vi.stubEnv('RUNSNEXT_LEGACY_POLLING', 'device');
+        const query = vi.fn(async () => { throw new Error('The dispatcher woke the database'); });
+        expect(await dispatch({ ...db, query }, enqueue)).toEqual({ projects: 0, notifications: 0 });
+        expect(query).not.toHaveBeenCalled();
+        await runPollJob(db, provider, owner.projectId, enqueue);
+        expect(provider.builds).not.toHaveBeenCalled();
+        await db.query("UPDATE projects SET monitoring_mode='webhook' WHERE id=$1", [owner.projectId]);
+        await db.query(`INSERT INTO builds(id,project_id,remote_id,status,data,observed_at)
+            VALUES($1,$2,$3,'running','{}'::jsonb,now()-interval '2 hours')`, [randomUUID(), owner.projectId, randomUUID()]);
+        expect(await recover(db, enqueue)).toMatchObject({ projects: 0 });
+        expect(enqueue).not.toHaveBeenCalled();
     });
 });

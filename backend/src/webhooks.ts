@@ -5,7 +5,8 @@ import { Connections, providerAccess, providerProject } from './connections.js';
 import { decrypt, encrypt, opaqueToken, safeEqual } from './crypto.js';
 import type { Enqueue } from './jobs.js';
 import { required } from './environment.js';
-import { legacyPollingEnabled, pollProject, type MonitoringMode } from './monitor.js';
+import { pollProject, type MonitoringMode } from './monitor.js';
+import { fallbackMonitoring, pollingPolicy } from './polling.js';
 import { applyObservations } from './observations.js';
 import type { ProviderClient } from './providers/contracts.js';
 import type { Database, Query } from './storage.js';
@@ -84,9 +85,17 @@ async function subscribe(tx: Query, projectId: string, source: Source, switchOnV
     return left.rows;
 }
 
-async function switchToWebhooks(tx: Query, projectIds: string[]) {
-    await tx.query(`UPDATE projects SET monitoring_mode='webhook',monitoring_since=now(),baseline_at=COALESCE(baseline_at,now()),
-        next_poll_at=now(),lease_id=NULL,lease_until=NULL WHERE id=ANY($1::uuid[]) AND monitoring_mode<>'webhook'`, [projectIds]);
+async function switchToWebhooks(tx: Query, projectIds: string[], activeSince?: Date) {
+    await tx.query(`UPDATE projects SET monitoring_mode='webhook',monitoring_since=COALESCE($2,now()),baseline_at=COALESCE(baseline_at,$2,now()),
+        next_poll_at=now(),lease_id=NULL,lease_until=NULL WHERE id=ANY($1::uuid[]) AND monitoring_mode<>'webhook'`, [projectIds, activeSince ?? null]);
+}
+
+async function joinVerifiedSource(tx: Query, project: Watched, source: Source) {
+    // A teammate's token may have verified this source. Keep the fallback until this account can read a delivery.
+    const pending = pollingPolicy().device && project.monitoring_mode !== 'webhook';
+    const left = await subscribe(tx, project.id, source, pending);
+    if (!pending) await switchToWebhooks(tx, [project.id]);
+    return { left, status: await statusFor(tx, pending ? project : { ...project, monitoring_mode: 'webhook' }) };
 }
 
 // Top-level keys and the type field of a JSON body, for diagnostics.
@@ -152,7 +161,7 @@ export class Webhooks {
     }
 
     async setMode(accountId: string, projectId: string, mode: MonitoringMode) {
-        if (mode === 'legacy' && !legacyPollingEnabled()) {
+        if (mode === 'legacy' && fallbackMonitoring() === 'manual') {
             throw new ApiError(409, 'legacy_monitoring_disabled', 'This workspace uses webhooks or manual refresh.');
         }
         const found = await ownedProject(this.db, accountId, projectId);
@@ -183,11 +192,7 @@ export class Webhooks {
         const prepared = await this.db.transaction(async tx => {
             const source = await lockSource(tx, found.provider, key, 'provider', true);
             const project = await ownedProject(tx, accountId, found.id, true);
-            if (source.verified_at) {
-                const left = await subscribe(tx, project.id, source, false);
-                await switchToWebhooks(tx, [project.id]);
-                return { left, status: await statusFor(tx, { ...project, monitoring_mode: 'webhook' }) };
-            }
+            if (source.verified_at) return joinVerifiedSource(tx, project, source);
             // A CircleCI secret someone set up by hand that never received a delivery is taken over and registered
             // with the same secret, so a hook that was pasted after all keeps working.
             const takeover = automatic && source.provider === 'circleci' && source.secret !== null
@@ -203,7 +208,7 @@ export class Webhooks {
             }
             return { register: source.id, created: source.created, wroteSecret, takeover, rotating: source.remote_webhook_id !== null };
         });
-        if (prepared.register === undefined) {
+        if ('status' in prepared) {
             await this.release(prepared.left);
             return prepared.status;
         }
@@ -216,11 +221,7 @@ export class Webhooks {
                 if (!source) throw new ApiError(409, 'webhook_busy', 'Another switch to webhooks was undone. Try again.');
                 const project = await ownedProject(tx, accountId, found.id, true);
                 const waiting = project.monitoring_mode !== 'webhook';
-                if (source.verified_at) {
-                    const left = await subscribe(tx, project.id, source, false);
-                    await switchToWebhooks(tx, [project.id]);
-                    return { left, status: await statusFor(tx, { ...project, monitoring_mode: 'webhook' }) };
-                }
+                if (source.verified_at) return joinVerifiedSource(tx, project, source);
                 // Another account may have registered it while this one waited for the lock.
                 const needed = plan.wroteSecret ? plan.rotating || source.remote_webhook_id === null
                     : plan.takeover ? source.remote_webhook_id === null && source.last_delivery_at === null
@@ -292,6 +293,12 @@ export class Webhooks {
         } catch (error) {
             const status = error instanceof ProviderError ? error.status : error instanceof ApiError ? error.status : undefined;
             if (status === undefined || status === 429 || status >= 500) throw error;
+            if (source.provider === 'circleci' && status === 404) {
+                const message = error instanceof ApiError && error.code === 'circleci_project_not_found'
+                    ? error.message
+                    : 'CircleCI found the project but returned HTTP 404 when creating the webhook. Check webhook access or set it up by hand.';
+                return { reason: message, message };
+            }
             return { reason: `${name} did not allow runsnext to add a webhook (HTTP ${status}).`, message: source.provider === 'circleci'
                 ? 'CircleCI did not allow runsnext to add a webhook to this project. Your token may need admin access. Set it up by hand instead.'
                 : 'Vercel did not allow runsnext to add a webhook to this project. Your token may need access to the project\'s team. Set it up by hand instead.' };
@@ -356,7 +363,7 @@ export class Webhooks {
             if (source?.verified_at) return subscribe(tx, project.id, source, false);
             if (await one(tx, "SELECT 1 FROM webhook_subscriptions WHERE project_id=$1 AND kind='provider'", [project.id])) return [] as Left[];
             await tx.query(`UPDATE projects SET monitoring_mode=$2,monitoring_since=now(),next_poll_at=now(),lease_id=NULL,lease_until=NULL
-                WHERE id=$1`, [project.id, legacyPollingEnabled() ? 'legacy' : 'manual']);
+                WHERE id=$1`, [project.id, fallbackMonitoring()]);
             return [] as Left[];
         });
         await this.release(left);
@@ -511,10 +518,19 @@ export class Webhooks {
             let observedBuilds: Build[] = [];
             const monitoringSince = new Date(project.monitoring_since);
             const verified = confirmed && hookProjectMatches(connection.provider, project, event.projectScope) ? confirmed : undefined;
-            if (verified && project.watched && project.monitoring_mode === 'webhook' &&
-                new Date(receipt.received_at) >= monitoringSince && eventAt >= monitoringSince) {
+            const device = pollingPolicy().device;
+            const current = project.watched && new Date(receipt.received_at) >= monitoringSince && eventAt >= monitoringSince;
+            // Without an hourly provider check, losing this completion would leave the build running.
+            // Activate only this subscriber, after its own credential confirmed the event.
+            const activate = device && current && verified && event.verifiesHook && project.monitoring_mode !== 'webhook'
+                && await one(tx, `UPDATE webhook_subscriptions SET switch_on_verify=false
+                    WHERE source_id=$1 AND project_id=$2 AND switch_on_verify RETURNING project_id`, [receipt.source_id, project.id]);
+            if (activate) await switchToWebhooks(tx, [project.id], monitoringSince);
+            if (verified && current && (project.monitoring_mode === 'webhook' || activate)) {
+                // A signed completion after the watch started is live even before the app's first snapshot.
+                const watched = activate ? { ...project, baseline_at: project.baseline_at ?? monitoringSince } : project;
                 const notifyDevices = verified.build.status !== 'running' || ('detailId' in event && event.expectedStatus === 'running');
-                const result = await applyObservations(tx, project, connection.account_id,
+                const result = await applyObservations(tx, watched, connection.account_id,
                     [{ build: { ...verified.build, projectId: project.id, projectName: project.name }, at: verified.at }],
                     { receivedAt, eventAt, notifyDevices, partialBuild: 'build' in event, connectionLabel: connection.label });
                 pushes = result.pushIds;
@@ -523,7 +539,9 @@ export class Webhooks {
             }
             if (verified && event.verifiesHook) {
                 await tx.query('UPDATE webhook_sources SET verified_at=now() WHERE id=$1 AND verified_at IS NULL', [receipt.source_id]);
-                // Every project waiting on this source switches now. This event predates their switch, so it is not applied to them.
+            }
+            if (!device && verified && event.verifiesHook) {
+                // Older deployments switch all waiting subscribers and use the first delivery for verification only.
                 const waiting = await tx.query<{ id: string }>(`SELECT p.id FROM webhook_subscriptions w JOIN projects p ON p.id=w.project_id
                     JOIN connections c ON c.id=p.connection_id
                     WHERE w.source_id=$1 AND w.switch_on_verify AND p.watched AND NOT c.needs_reconnect ORDER BY p.id FOR UPDATE OF p`, [receipt.source_id]);
@@ -552,12 +570,18 @@ export async function publishPushIds(ids: string[], enqueue: Enqueue) {
 
 // legacy counts every polled project; pending is the part of it already waiting for its source's first delivery.
 export async function cutoverReadiness(db: Query) {
-    const count = await one<{ legacy: number; pending: number; unverified: number }>(db, `SELECT
+    const count = await one<{ legacy: number; pending: number; unverified: number; deviceVerified: number }>(db, `SELECT
         (count(*) FILTER (WHERE p.monitoring_mode='legacy'))::integer AS legacy,
+        (count(*) FILTER (WHERE p.monitoring_mode='legacy' AND NOT c.needs_reconnect AND p.failure_count=0
+            AND p.device_checked_at>=p.monitoring_since))::integer AS "deviceVerified",
         (count(*) FILTER (WHERE p.monitoring_mode='legacy' AND w.switch_on_verify))::integer AS pending,
         (count(*) FILTER (WHERE p.monitoring_mode='webhook' AND (c.needs_reconnect OR s.verified_at IS NULL)))::integer AS unverified
         FROM projects p JOIN connections c ON c.id=p.connection_id
         LEFT JOIN webhook_subscriptions w ON w.project_id=p.id AND w.kind='provider'
         LEFT JOIN webhook_sources s ON s.id=w.source_id WHERE p.watched`);
-    return { ready: count!.legacy === 0 && count!.unverified === 0, ...count!, legacyPollingEnabled: legacyPollingEnabled() };
+    if (!count) throw new Error('Missing monitoring counts');
+    const policy = pollingPolicy();
+    return { ready: count.legacy === 0 && count.unverified === 0,
+        deviceReady: policy.device && count.legacy === count.deviceVerified && count.unverified === 0,
+        ...count, legacyPollingEnabled: policy.server };
 }

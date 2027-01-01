@@ -10,7 +10,8 @@ import type { ProviderClient } from './providers/contracts.js';
 import { Connections } from './connections.js';
 import { Actions } from './actions.js';
 import { repositories } from './repositories.js';
-import { workspace } from './workspace.js';
+import { workspace, workspaceChanged } from './workspace.js';
+import { checkFromDevice } from './monitor.js';
 import { publishPushIds, Webhooks } from './webhooks.js';
 import type { Enqueue } from './jobs.js';
 import { activityPage } from './activity.js';
@@ -169,6 +170,15 @@ export function createApp(deps: AppDependencies) {
         return c.json(await webhooks.setMode(c.get('accountId'), UUID.parse(c.req.param('id')), mode));
     });
     app.post('/v1/monitoring/webhooks', requireSession, writeLimit, async c => c.json(await webhooks.switchAll(c.get('accountId'))));
+    app.post('/v1/monitoring/check', requireSession, writeLimit, async c => {
+        const { workspaceETag } = await json(c, z.object({ workspaceETag: z.string().max(256).optional() }).strict());
+        const accountId = c.get('accountId');
+        // The native clients time out at 30 seconds. Leave time to commit and publish any changes.
+        const reader = deps.providers ?? new HTTPProviders(fetch, Date.now() + 20_000);
+        const ids = await checkFromDevice(db, reader, accountId);
+        if (deps.enqueue) await publishPushIds(ids, deps.enqueue);
+        return c.json({ changed: await workspaceChanged(db, accountId, workspaceETag) });
+    });
     app.post('/v1/projects/:id/hooks', requireSession, writeLimit, async c => {
         const { kind, secret } = await json(c, z.object({
             kind: z.enum(['provider', 'circleci-signal']),

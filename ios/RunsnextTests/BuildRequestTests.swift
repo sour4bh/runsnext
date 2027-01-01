@@ -6,7 +6,7 @@ final class BuildRequestTests: XCTestCase {
         let request = WorkflowActionRequest(buildID: "build-1", action: .approve("approval-job-2"))
         let client = makeClient { outgoing in
             XCTAssertEqual(outgoing.value(forHTTPHeaderField: "Idempotency-Key"), request.id)
-            let body = try XCTUnwrap(JSONSerialization.jsonObject(with: Self.body(of: outgoing)) as? [String: String])
+            let body = try XCTUnwrap(JSONSerialization.jsonObject(with: outgoing.bodyData()) as? [String: String])
             XCTAssertEqual(body, ["action": "approve", "approvalRequestId": "approval-job-2"])
             return (202, Data(#"{"id":"saved-request","status":"succeeded"}"#.utf8))
         }
@@ -23,22 +23,6 @@ final class BuildRequestTests: XCTestCase {
         configuration.protocolClasses = [MockURLProtocol.self]
         return APIClient(baseURL: URL(string: "https://api.example.com"), session: URLSession(configuration: configuration),
                                vault: InMemorySessionVault(.init(accessToken: "access", refreshToken: "refresh")))
-    }
-
-    private static func body(of request: URLRequest) throws -> Data {
-        if let body = request.httpBody { return body }
-        let stream = try XCTUnwrap(request.httpBodyStream)
-        stream.open()
-        defer { stream.close() }
-        var body = Data()
-        var buffer = [UInt8](repeating: 0, count: 1024)
-        while stream.hasBytesAvailable {
-            let count = stream.read(&buffer, maxLength: buffer.count)
-            guard count >= 0 else { throw try XCTUnwrap(stream.streamError) }
-            if count == 0 { break }
-            body.append(contentsOf: buffer.prefix(count))
-        }
-        return body
     }
 
     func testUnconfirmedOrRejectedProviderResultsRemainErrorsForTheCaller() {

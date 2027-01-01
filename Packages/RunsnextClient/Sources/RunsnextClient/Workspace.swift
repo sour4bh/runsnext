@@ -7,6 +7,8 @@ public struct WorkspaceResponse: Codable {
     public let watchLimit: Int
     public let repositories: RepositoriesResponse
     public let armedBuildIds: [String]?
+    /// Only `true` permits device checks. Servers that predate device mode leave it out.
+    public let devicePolling: Bool?
 
     public var armedBuildIDSet: Set<String> { Set(armedBuildIds ?? []) }
 
@@ -17,12 +19,14 @@ public struct WorkspaceResponse: Codable {
 
     public func replacing(preferences: NotificationPreferences) -> WorkspaceResponse {
         WorkspaceResponse(connections: connections, projects: projects, preferences: preferences,
-                          watchLimit: watchLimit, repositories: repositories, armedBuildIds: armedBuildIds)
+                          watchLimit: watchLimit, repositories: repositories, armedBuildIds: armedBuildIds,
+                          devicePolling: devicePolling)
     }
 
     public func replacing(projects: [ProjectSummary]) -> WorkspaceResponse {
         WorkspaceResponse(connections: connections, projects: projects, preferences: preferences,
-                          watchLimit: watchLimit, repositories: repositories, armedBuildIds: armedBuildIds)
+                          watchLimit: watchLimit, repositories: repositories, armedBuildIds: armedBuildIds,
+                          devicePolling: devicePolling)
     }
 
     /// The signed-in person's logins, lowercased. A CircleCI connection's label is the login
@@ -31,13 +35,15 @@ public struct WorkspaceResponse: Codable {
     public var viewerLogins: Set<String> { connections.viewerLogins }
 
     public init(connections: [Connection], projects: [ProjectSummary], preferences: NotificationPreferences,
-                watchLimit: Int, repositories: RepositoriesResponse, armedBuildIds: [String]? = nil) {
+                watchLimit: Int, repositories: RepositoriesResponse, armedBuildIds: [String]? = nil,
+                devicePolling: Bool? = nil) {
         self.connections = connections
         self.projects = projects
         self.preferences = preferences
         self.watchLimit = watchLimit
         self.repositories = repositories
         self.armedBuildIds = armedBuildIds
+        self.devicePolling = devicePolling
     }
 }
 
@@ -244,6 +250,10 @@ public struct WebhookSwitchResult: Decodable, Identifiable, Equatable {
     }
 }
 
+struct MonitoringCheckResponse: Decodable {
+    let changed: Bool
+}
+
 extension APIError {
     /// The provider refused to add the webhook. The message says why; the manual setup still works.
     public var isWebhookSetupRequired: Bool { status == 409 && code == "webhook_setup_required" }
@@ -278,6 +288,14 @@ extension APIClient {
     public func switchAllToWebhooks() async throws -> [WebhookSwitchResult] {
         let response: ItemList<WebhookSwitchResult> = try await mutate("/v1/monitoring/webhooks")
         return response.items
+    }
+
+    /// Device mode: the server checks every due watched project with its saved token. The result says
+    /// whether the workspace differs from the revision sent, which includes a check by another device.
+    public func checkMonitoring(workspaceETag: String?) async throws -> Bool {
+        let body: [String: Any] = workspaceETag.map { ["workspaceETag": $0] } ?? [:]
+        let response: MonitoringCheckResponse = try await mutate("/v1/monitoring/check", body: body)
+        return response.changed
     }
 
     public func refreshProject(_ projectID: String) async throws {

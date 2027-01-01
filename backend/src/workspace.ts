@@ -1,4 +1,5 @@
 import { watchLimit } from './connections.js';
+import { pollingPolicy } from './polling.js';
 import { repositoryProjectRows, repositorySnapshot, type RepositoryProjectRow } from './repositories.js';
 import type { Query } from './storage.js';
 import { one } from './storage.js';
@@ -21,10 +22,11 @@ interface WorkspaceRows {
 // A single statement takes its revision and payload from the same committed snapshot.
 // Put all projection subqueries inside CASE so a matching validator skips them.
 // Increment the ETag format version when changing the response projection.
+const revisionTag = `format('"workspace-5-%s-%s-%s-%s"',a.id,r.revision,$3::text,$4::boolean)`;
 const readWorkspace = `
     WITH owner AS MATERIALIZED (
         SELECT a.preferences || jsonb_build_object('productionBranches',to_jsonb(a.production_branches)) AS preferences,
-            format('"workspace-4-%s-%s-%s"',a.id,r.revision,$3::text) AS etag
+            ${revisionTag} AS etag
         FROM accounts a JOIN workspace_revisions r ON r.account_id=a.id WHERE a.id=$1
     )
     SELECT etag,CASE WHEN NOT ('*'=ANY($2::text[]) OR etag=ANY($2::text[])) THEN
@@ -45,16 +47,29 @@ const readWorkspace = `
         ) END AS data
     FROM owner`;
 
+const normalizeTag = (value: string) => value.trim().replace(/^W\//, '');
+
+// Compare the caller's snapshot even when another device won the lease. Skip the workspace projection.
+export async function workspaceChanged(db: Query, accountId: string, tag?: string) {
+    if (!tag) return true;
+    const result = await one<{ changed: boolean }>(db, `SELECT ${revisionTag} <> $2 AS changed
+        FROM accounts a JOIN workspace_revisions r ON r.account_id=a.id WHERE a.id=$1`,
+        [accountId, normalizeTag(tag), String(watchLimit()), pollingPolicy().device]);
+    if (!result) throw new ApiError(401, 'session_expired', 'Please sign in again.');
+    return result.changed;
+}
+
 export async function workspace(db: Query, accountId: string, ifNoneMatch?: string) {
-    const validators = (ifNoneMatch ?? '').split(',').map(value => value.trim().replace(/^W\//, ''));
+    const validators = (ifNoneMatch ?? '').split(',').map(normalizeTag);
     const limit = watchLimit();
-    const result = await one<{ etag: string; data: WorkspaceRows | null }>(db, readWorkspace, [accountId, validators, String(limit)]);
+    const devicePolling = pollingPolicy().device;
+    const result = await one<{ etag: string; data: WorkspaceRows | null }>(db, readWorkspace, [accountId, validators, String(limit), devicePolling]);
     if (!result) throw new ApiError(401, 'session_expired', 'Please sign in again.');
     if (!result.data) return { etag: result.etag, data: null };
 
     const { repositoryProjects, ...catalog } = result.data;
     return {
         etag: result.etag,
-        data: { ...catalog, watchLimit: limit, repositories: repositorySnapshot(repositoryProjects, 'build') },
+        data: { ...catalog, watchLimit: limit, devicePolling, repositories: repositorySnapshot(repositoryProjects, 'build') },
     };
 }
