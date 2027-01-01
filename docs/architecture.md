@@ -1,6 +1,6 @@
 # Architecture and ownership
 
-The backend owns provider credentials and monitoring. The Mac and iPhone apps share account transport, cache, build policies, merged repository cards, deploy holds, and wire contracts through `RunsnextClient`. `RunsnextCore` supplies provider models, deploy environments, and repository grouping.
+The backend holds provider credentials, verifies events and saves build changes. In device mode, a visible Mac or iPhone app schedules checks for watched projects without working webhooks. The apps share this schedule through `Packages/RunsnextClient/Sources/RunsnextClient/DeviceChecks.swift`. The same package supplies account transport, cache, build policies, merged repository cards, deploy holds and wire contracts. `RunsnextCore` supplies provider models, deploy environments and repository grouping.
 
 ## iOS
 
@@ -32,6 +32,7 @@ The AppKit status item and native workspace window report visibility to the Mac 
 | Provider HTTP formats and typed operations | `src/providers.ts`, `src/providers/contracts.ts` |
 | Action idempotency, outcome classification, reconciliation | `src/actions.ts` |
 | Conditional workspace, repository projection, activity pagination | `src/workspace.ts`, `src/repositories.ts`, `src/activity.ts` |
+| Monitoring settings, provider checks and one-time recovery | `src/polling.ts`, `src/monitor.ts`, `src/history.ts` |
 | Signed event receipt, project scope, and monitoring mode | `src/webhooks.ts`, `src/webhook-payload.ts` |
 | Observation acceptance, baseline, and terminal-state rules | `src/observations.ts`, `src/monitor.ts` |
 | Notification payloads, transactional outbox, delivery state | `src/notifications.ts` |

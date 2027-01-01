@@ -1,5 +1,7 @@
 # TestFlight updates
 
+To use the released iPhone app, install runsnext from the [App Store](https://apps.apple.com/in/app/runsnext/id6840628596). To try beta builds, open the [public TestFlight link](https://testflight.apple.com/join/28F4VCQ4) after you install TestFlight. The remaining instructions cover internal testing and the upload script for maintainers.
+
 TestFlight installs runsnext updates over the internet. The iPhone does not need to stay connected to the Mac. A developer still archives and uploads each new build; this repository includes a local release helper that uses the Apple account already signed into Xcode.
 
 ## One-time setup
