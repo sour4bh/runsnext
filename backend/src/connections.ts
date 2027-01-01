@@ -4,6 +4,7 @@ import type { Database } from './storage.js';
 import { one } from './storage.js';
 import { decrypt, encrypt } from './crypto.js';
 import type { ProviderAccess, ProviderClient, ProviderProject } from './providers/contracts.js';
+import { projectMetadata } from './providers/circle-projects.js';
 import { ApiError, ProviderError, type Connection, type FollowMode, type Project, type Provider, type StoredBuild } from './types.js';
 
 const uuid = z.string().uuid();
@@ -18,7 +19,7 @@ const projectJSON = (project: Project, provider: Provider) => ({
 // For a provider call made inside a transaction, which cannot run this module's reconnect bookkeeping.
 export const providerAccess = (connection: Connection): ProviderAccess => ({ provider: connection.provider,
     token: decrypt(connection.credential, credentialContext(connection.account_id, connection.id)), scopeId: connection.scope_id });
-export const providerProject = (project: Project): ProviderProject => ({ id: project.id, remoteId: project.remote_id, name: project.name, metadata: project.metadata });
+export const providerProject = (project: Project): ProviderProject => ({ id: project.id, remoteId: project.remote_id, name: project.name, metadata: projectMetadata(project) });
 export const watchLimit = () => Number(process.env.MAX_WATCHED_PROJECTS ?? 10);
 
 export interface OwnedProject { project: Project; connection: Connection }
